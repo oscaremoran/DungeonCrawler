@@ -6,6 +6,11 @@
  * ========================================================================= */
 "use strict";
 
+/* the order a music track's passes play in (then it repeats):
+   A = as written, V = varied, B = second melody (or a varied pass if the track
+   has none), BV = varied second melody, F = varied pass ending in a drum fill */
+const MUSIC_FORM = ["A", "V", "B", "V", "A", "BV", "V", "F"];
+
 class GameAudio {
   constructor() {
     this.ctx = null;
@@ -147,7 +152,13 @@ class GameAudio {
   // may fire: a lead note (detuned for thickness, with a delay send), a bass
   // note, a sustained chord pad, and drum hits. Voices use parallel arrays the
   // length of `lead`; `chords` entries are midi arrays (held a few steps) and
-  // `drums` is a string per step using k(ick) s(nare) h(at) — '.' is a rest.
+  // `drums` is a string per step using k(ick) s(nare) h(at) c(rash) — '.' is a rest.
+  // Optional `leadB` (same length as `lead`) is a second melody for the B passes.
+  //
+  // To keep loops from sounding identical, the scheduler plays each track in an
+  // 8-pass form (see MUSIC_FORM): plain passes, varied passes (the lead gets
+  // neighbour-note ornaments, octave leaps and breaths; the bass jumps octaves),
+  // B passes, and a closing pass with a drum fill that crashes into the restart.
   _tracks() {
     // Track definitions are static data — build once and cache. (Rebuilding this
     // object every 25ms scheduler tick churned the GC and was a source of the
@@ -171,6 +182,7 @@ class GameAudio {
       overworld: {
         stepDur: 0.26, type: "triangle", bassType: "sine", vol: 0.12, bvol: 0.11,
         lead: [null, 69, null, 72, null, 70, null, 69, null, 67, null, 65, null, 67, 69, null],
+        leadB: [62, null, 65, 69, 70, null, 69, 65, 67, null, 64, 60, 61, null, 64, null],
         bass: [50, null, null, null, 46, null, null, null, 48, null, null, null, 45, null, null, null],
         chords: [[50, 53, 57], null, null, null, [46, 50, 53], null, null, null,
                  [48, 52, 55], null, null, null, [45, 49, 52], null, null, null],
@@ -184,6 +196,8 @@ class GameAudio {
         stepDur: 0.11, type: "sawtooth", bassType: "sawtooth", vol: 0.12, bvol: 0.14,
         lead: [69, 72, 71, 69, 68, 69, 72, 76, 75, 72, 71, 69, 68, 69, 67, 69,
                76, 75, 76, 79, 76, 75, 76, 72, 71, 72, 71, 68, 69, 67, 65, 69],
+        leadB: [81, 79, 76, 72, 77, 76, 72, 69, 74, 71, 67, 71, 68, 71, 74, 76,
+                76, 77, 76, 72, 72, 69, 65, 69, 71, 74, 79, 74, 80, 76, 71, 68],
         bass: [45, 57, 45, 57, 45, 57, 45, 57, 43, 55, 44, 56, 45, 57, 45, 57],
         chords: [[45, 48, 52], null, null, null, [41, 45, 48], null, null, null,
                  [43, 47, 50], null, null, null, [40, 44, 47], null, null, null],
@@ -232,12 +246,43 @@ class GameAudio {
       koro: {
         stepDur: 0.23, type: "triangle", bassType: "triangle", vol: 0.14, bvol: 0.11,
         lead: [74, 78, 81, 78, 76, 74, 73, 74, 78, 81, 83, 81, 78, 76, 74, 73],
+        leadB: [81, null, 78, 74, 76, null, 73, 69, 71, 74, 78, 74, 79, 78, 76, null],
         bass: [50, 57, 54, 57, 45, 52, 49, 52, 47, 54, 50, 54, 43, 50, 47, 50],
         chords: [[50, 54, 57], null, null, null, [45, 49, 52], null, null, null,
                  [47, 50, 54], null, null, null, [43, 47, 50], null, null, null],
         chordLen: 4, padVol: 0.045,
         drums: "k.hsk.hhk.hsks.h",
         drumVol: 0.7,
+      },
+      // the northern road: an adventurous A-dorian travelling theme — a rising
+      // hopeful lead over a striding root-fifth bass and a light marching beat
+      road: {
+        stepDur: 0.2, type: "triangle", bassType: "triangle", vol: 0.13, bvol: 0.11,
+        lead: [69, null, 71, 72, 74, null, 72, 71, 69, null, 66, 67, 69, null, null, null,
+               72, null, 74, 76, 78, null, 76, 74, 72, null, 71, 69, 71, null, null, null],
+        leadB: [76, null, 74, 72, 71, null, 67, 71, 74, 78, 76, 74, 72, null, 69, null,
+                81, null, 79, 76, 74, null, 71, 74, 78, null, 81, 78, 76, 74, 72, 69],
+        bass: [45, 52, 45, 52, 43, 50, 43, 50, 50, 57, 50, 57, 45, 52, 45, 52],
+        chords: [[45, 48, 52], null, null, null, [43, 47, 50], null, null, null,
+                 [50, 54, 57], null, null, null, [45, 48, 52], null, null, null],
+        chordLen: 4, padVol: 0.045,
+        drums: "k.h.s.h.k.hks.h.",
+        drumVol: 0.6,
+      },
+      // Xal'Korr: an eerie, hollow E-phrygian crawl — a sparse high lead that
+      // keeps leaning on the flat second, over a droning low pedal and a slow toll
+      xalkorr: {
+        stepDur: 0.36, type: "sine", bassType: "sine", vol: 0.13, bvol: 0.14,
+        lead: [76, null, 77, null, 76, null, null, 74, 72, null, 71, null, 72, null, null, null,
+               79, null, 77, null, 76, null, 77, 76, 74, null, 72, null, 71, null, null, null],
+        leadB: [64, null, null, 65, null, null, 64, null, 60, null, null, 59, null, null, 57, null,
+                71, null, 72, null, 71, null, null, 67, 65, null, 64, null, null, null, null, null],
+        bass: [40, null, null, null, 40, null, null, null, 41, null, null, null, 40, null, null, null],
+        chords: [[40, 47, 53], null, null, null, null, null, null, null,
+                 [41, 45, 52], null, null, null, null, null, null, null],
+        chordLen: 8, padVol: 0.07,
+        drums: "k.......c.......k.......k...c...",
+        drumVol: 0.45,
       },
       // mercenaries: a tense military march — staccato G-minor sawtooth over a
       // steady root-fifth march with a snare-driven backbeat
@@ -279,7 +324,11 @@ class GameAudio {
     if (this._nextTime < this.ctx.currentTime) this._nextTime = this.ctx.currentTime + 0.03;
     while (this._nextTime < this.ctx.currentTime + 0.4) {    // wide lookahead rides out heavy-frame stalls
       const i = this._step % len, t = this._nextTime;
-      const ld = tr.lead[i], bs = tr.bass[i % tr.bass.length];
+      const part = MUSIC_FORM[Math.floor(this._step / len) % MUSIC_FORM.length];
+      const varied = part === "V" || part === "BV" || part === "F" || (part === "B" && !tr.leadB);
+      let ld = (part === "B" || part === "BV") && tr.leadB ? tr.leadB[i] : tr.lead[i];
+      let bs = tr.bass[i % tr.bass.length];
+      if (varied) { ld = this._varyLead(tr, ld, i); bs = this._varyBass(bs, i); }
       if (ld != null) {
         if (tr.guitar) for (const iv of [0, 7, 12]) this._guitar(this.midi(ld + iv), t, tr.stepDur * 0.92, tr.vol, 0.25);
         else this._musicNote(tr.type, this.midi(ld), t, tr.stepDur * 0.9, tr.vol, { detune: 7, send: 0.5 });
@@ -294,7 +343,11 @@ class GameAudio {
         for (const m of ch) this._pad(this.midi(m), t, dur, tr.padVol || 0.05);
       }
       if (tr.drums) {
-        const d = tr.drums[i % tr.drums.length], dv = tr.drumVol || 0.7;
+        let d = tr.drums[i % tr.drums.length];
+        const dv = tr.drumVol || 0.7, upbeat = tr.stepDur < 0.3;   // fills suit the faster tracks only
+        if (upbeat && part === "F" && i >= len - 4) d = "sksc"[i - (len - 4)];   // fill into the restart
+        if (upbeat && i === 0 && this._step >= len && MUSIC_FORM[Math.floor(this._step / len - 1) % MUSIC_FORM.length] === "F")
+          this._crash(t, dv * 0.8);                                // land the fill
         if (d === "k") this._kick(t, dv);
         else if (d === "s") this._snare(t, dv);
         else if (d === "h") this._hat(t, dv);
@@ -305,6 +358,27 @@ class GameAudio {
     }
     this._timer = setTimeout(() => this._schedule(), 25);
   }
+  /* a varied pass of the lead: downbeats stay put so the tune stays recognisable;
+     other notes sometimes take a breath, step to a neighbouring pitch from the
+     tune's own note set (so it stays in key), or leap up an octave. */
+  _varyLead(tr, m, i) {
+    if (m == null) return null;
+    const pool = tr._pool || (tr._pool = [...new Set([...tr.lead, ...(tr.leadB || [])].filter(n => n != null))].sort((a, b) => a - b));
+    const r = Math.random();
+    if (i % 4 === 0) return r < 0.15 ? m + 12 : m;
+    if (r < 0.12) return null;
+    if (r < 0.36) {
+      const k = pool.indexOf(m), j = Math.max(0, Math.min(pool.length - 1, k + (Math.random() < 0.5 ? -1 : 1)));
+      return k < 0 ? m : pool[j];
+    }
+    if (r < 0.44) return m + 12;
+    return m;
+  }
+  /* a varied pass of the bass: off-beat notes sometimes jump up an octave */
+  _varyBass(m, i) {
+    return m != null && i % 2 === 1 && Math.random() < 0.3 ? m + 12 : m;
+  }
+
   // lead/bass voice — optional detuned twin (cents) and delay send for width
   _musicNote(type, freq, t, dur, peak, opt = {}) {
     const f = this.ctx.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 2600;

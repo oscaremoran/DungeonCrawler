@@ -120,8 +120,11 @@ const EQUIP_SLOTLABEL = { weapon: "Weapon", armor: "Armor" };
 
 /* enemy archetypes — overworld sprite + battle sprite/stat block.
  * ow.idle/alert: sprite groups used roaming (alert plays during the pre-battle
- * whirl). battle.{idle,attack,hurt,death}: groups used in the turn-based screen.
+ * whirl). ow.wander: roams within WANDER_RANGE tiles of its spawn point (ow.walk
+ * animates the steps; ow.nap = [min, max] ms it rests between walks). battle.{idle,attack,hurt,death}: groups used in the turn-based screen.
  * drop: gear that may fall on victory at the given rate. boss: can't be fought. */
+const WANDER_RANGE = 10;   // tiles a roaming enemy may stray from its spawn point
+const SAFE_ZONE = 3;       // tiles around the start, entrances and doors that roamers stay out of
 const ENEMY_TYPES = {
   lizard: {
     name: "Lizard", hp: 26, atk: 8, def: 3, exp: 30, gold: 40,
@@ -132,7 +135,7 @@ const ENEMY_TYPES = {
       { name: "Venom Bite", kind: "hit", power: 1.7 },
       { name: "Tail Sweep", kind: "double", power: 0.9 },
     ],
-    ow: { idle: "liz_sleep", alert: "liz_roar", tiles: 2.1 },
+    ow: { idle: "liz_sleep", alert: "liz_roar", walk: "liz_idle", wander: true, nap: [4000, 9000], tiles: 2.1 },
     battle: { idle: "liz_idle", attack: "liz_attack", hurt: "liz_hurt", death: "liz_death", h: 0.30, flip: true },
   },
   goblin: {
@@ -144,7 +147,7 @@ const ENEMY_TYPES = {
       { name: "Frenzy", kind: "buff", buff: 1.35 },
       { name: "Savage Cleave", kind: "double", power: 1.0 },
     ],
-    ow: { idle: "gob_idle", alert: "gob_attack", tiles: 1.6 },
+    ow: { idle: "gob_idle", alert: "gob_attack", walk: "gob_walk", wander: true, tiles: 1.6 },
     battle: { idle: "gob_idle", attack: "gob_attack", hurt: "gob_hurt", death: "gob_die", h: 0.26, flip: false },
   },
   wolf: {
@@ -155,7 +158,7 @@ const ENEMY_TYPES = {
       { name: "Lunging Bite", kind: "hit", power: 1.7 },
       { name: "Savage Rend", kind: "double", power: 0.85 },
     ],
-    ow: { idle: "wolf_idle", alert: "wolf_charge", tiles: 2.9 },   // canvas is padded wide; scale up to keep size
+    ow: { idle: "wolf_idle", alert: "wolf_charge", wander: true, tiles: 2.9 },   // canvas is padded wide; scale up to keep size
     battle: { idle: "wolf_idle", attack: "wolf_attack", hurt: "wolf_hurt", death: "wolf_death", h: 0.182, flip: false },
   },
   troll: {
@@ -180,7 +183,7 @@ const ENEMY_TYPES = {
       { name: "Cutthroat Thrust", kind: "hit", power: 1.9 },
       { name: "Twin Fang", kind: "double", power: 1.95 },
     ],
-    ow: { idle: "merc_idle", alert: "merc_thrust", tiles: 2.0 },
+    ow: { idle: "merc_idle", alert: "merc_thrust", wander: false, tiles: 2.0 },   // never roams (story foe)
     battle: { idle: "merc_idle", attack: "merc_thrust", hurt: "merc_hurt", death: "merc_die", h: 0.34, flip: false },
   },
   // --- the bone legion of Xal'Korr ---
@@ -193,7 +196,7 @@ const ENEMY_TYPES = {
       { name: "Shield Bash", kind: "double", power: 0.9 },
       { name: "Battle Fury", kind: "buff", buff: 1.25 },
     ],
-    ow: { idle: "skw_idle", alert: "skw_attack", tiles: 2.0 },
+    ow: { idle: "skw_idle", alert: "skw_attack", walk: "skw_walk", wander: true, tiles: 2.0 },
     battle: { idle: "skw_idle", attack: "skw_attack", hurt: "skw_hurt", death: "skw_death", h: 0.25, flip: true, smooth: true },
   },
   skeleton_archer: {
@@ -204,7 +207,7 @@ const ENEMY_TYPES = {
       { name: "Piercing Shot", kind: "hit", power: 2.1 },
       { name: "Rapid Volley", kind: "double", power: 1.0 },
     ],
-    ow: { idle: "ska_idle", alert: "ska_shoot", tiles: 2.0 },
+    ow: { idle: "ska_idle", alert: "ska_shoot", walk: "ska_walk", wander: true, tiles: 2.0 },
     battle: { idle: "ska_idle", attack: "ska_shoot", hurt: "ska_hurt", death: "ska_death", h: 0.25, flip: true, smooth: true },
   },
   skeleton_mage: {
@@ -222,7 +225,7 @@ const ENEMY_TYPES = {
       { name: "Dread Empower",   kind: "buff",   buff: 1.30 },
       { name: "Necrotic Burst",  kind: "hit",    power: 2.0 },
     ],
-    ow: { idle: "skm_idle", alert: "skm_cast", tiles: 2.0 },
+    ow: { idle: "skm_idle", alert: "skm_cast", walk: "skm_walk", wander: true, tiles: 2.0 },
     battle: { idle: "skm_idle", attack: "skm_cast", hurt: "skm_hurt", death: "skm_death", h: 0.27, flip: true, smooth: true },
   },
 };
@@ -323,6 +326,20 @@ const ARENA_FOES = ARENA_VARIANTS.map(v => v.id);   // ladder order, by type id
 const GAME_TITLE = "Game";
 const GAME_SUBTITLE = "";
 const AREA_NAME = "Greenwood Forest";
+/* display names for each area id (HUD, save list) */
+const AREA_NAMES = {
+  forest: "Greenwood Forest", room2: "Goblin Warren", room3: "Troll's Lair",
+  koro: "Town of Koro", koro_def: "Koro · Defense Store", koro_off: "Koro · Offense Store",
+  koro_skill: "Koro · Skill Shop", koro_inn: "Dragon Den Inn", koro_cards: "Koro · Card Collector",
+  arena: "Combat Arena", worldmap: "Northern Road", xalkorr: "Xal'Korr",
+};
+const areaName = id => AREA_NAMES[id] || id || "?";
+
+/* save storage */
+const SAVE_KEY = "game_saves_v1";
+const SAVE_CAP = 30;
+/* per-run stat counters (shown on the You Died screen, power achievements) */
+const freshRunStats = () => ({ kills: 0, dmgDealt: 0, skillUses: {}, lastKiller: null, byType: {}, chests: 0, visited: {}, arenaWins: 0 });
 
 const MAIN_MENU = ["Skills", "Equip", "Status", "Bestiary", "Achievements", "Quests", "Save"];
 
@@ -373,12 +390,22 @@ const QUESTS = {
   reach_xalkorr: { name: "Reach Xal'Korr",    desc: "The north gate is open. Journey on to Xal'Korr, the City of Bone." },
 };
 
-function loadAll(map) {
-  const keys = Object.keys(map);
-  return Promise.all(keys.map(k => new Promise((res, rej) => {
+/* preload every image. A missing file doesn't stop the game: it's logged and
+ * replaced by a small magenta placeholder so the gap is easy to spot.
+ * onProgress(done, total) fires as each image settles. */
+function loadAll(map, onProgress) {
+  const keys = Object.keys(map), total = keys.length;
+  let done = 0;
+  const settle = () => { done++; if (onProgress) onProgress(done, total); };
+  const placeholder = () => {
+    const c = document.createElement("canvas"); c.width = c.height = 16;
+    const g = c.getContext("2d"); g.fillStyle = "#ff00ff"; g.fillRect(0, 0, 16, 16);
+    return c;
+  };
+  return Promise.all(keys.map(k => new Promise(res => {
     const img = new Image();
-    img.onload = () => res([k, img]);
-    img.onerror = () => rej(new Error("failed to load " + map[k]));
+    img.onload = () => { settle(); res([k, img]); };
+    img.onerror = () => { console.warn("failed to load " + map[k]); settle(); res([k, placeholder()]); };
     img.src = map[k];
   }))).then(pairs => Object.fromEntries(pairs));
 }

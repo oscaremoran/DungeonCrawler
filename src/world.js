@@ -153,9 +153,11 @@ function buildRoom3() {
   const r = buildRoomBase(0x30a3, 22, 15, { west: true, east: true });
   const { ix1, cx, cy } = r;
   const tx = ix1 - 4;
-  r.enemyDefs = [{ id: 0, type: "troll", tx, ty: cy }];
-  for (let dy = -1; dy <= 0; dy++)                 // the troll's bulk blocks movement
-    for (let dx = -1; dx <= 1; dx++) r.blocked[cy + dy][tx + dx] = true;
+  // the troll's bulk blocks movement while it lives (cleared by applyEnemyFootprints)
+  const footprint = [];
+  for (let dy = -1; dy <= 0; dy++)
+    for (let dx = -1; dx <= 1; dx++) { r.blocked[cy + dy][tx + dx] = true; footprint.push([tx + dx, cy + dy]); }
+  r.enemyDefs = [{ id: 0, type: "troll", tx, ty: cy, footprint }];
   r.exits = [
     { side: "west", ty0: cy - 1, ty1: cy + 1, to: "room2", entry: "east" },
     { side: "east", ty0: cy - 1, ty1: cy + 1, to: "koro", entry: "from_room3" },
@@ -285,6 +287,7 @@ function openKoroGate(r) {
   r.npcs = (r.npcs || []).filter(n => !n.gateGuard);
   r.blocked[ty][tx] = false;
   r._gateOpen = true;
+  r._mini = null;                                   // repaint the minimap with the open gate
 }
 
 /* the world map — a grassy region north of Koro, a winding dirt road pushing on

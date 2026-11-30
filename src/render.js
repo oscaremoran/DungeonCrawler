@@ -55,7 +55,6 @@ Object.assign(Game.prototype, {
   },
 
   render() {
-    if (this.state === "cheater") { this.renderCheater(); return; }
     if (this.state === "title") this.renderTitle();
     else if (this.state === "difficulty") this.renderDifficulty();
     else if (this.state === "name") this.renderName();
@@ -74,26 +73,6 @@ Object.assign(Game.prototype, {
       ctx.fillStyle = `rgba(0,0,0,${this.fade})`;
       ctx.fillRect(0, 0, this.cv.width, this.cv.height);
     }
-  },
-
-  /* anti-cheat: shown after tampering is detected; saves are already wiped */
-  renderCheater() {
-    const ctx = this.ctx, W = this.cv.width, H = this.cv.height, t = this.t / 1000;
-    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
-    const pulse = 0.55 + 0.45 * Math.abs(Math.sin(t * 4));
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    const big = Math.floor(H * 0.13);
-    ctx.font = `bold ${big}px Georgia, 'Times New Roman', serif`;
-    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(4, H * 0.012);
-    ctx.strokeStyle = "#1a0000"; ctx.strokeText("DON'T CHEAT", W / 2, H / 2);
-    ctx.fillStyle = `rgba(${220 + (35 * pulse) | 0}, 20, 20, 1)`;
-    ctx.shadowColor = "rgba(255,0,0,0.8)"; ctx.shadowBlur = 30 * pulse;
-    ctx.fillText("DON'T CHEAT", W / 2, H / 2);
-    ctx.shadowBlur = 0;
-    ctx.font = `${Math.floor(H * 0.03)}px Georgia, serif`;
-    ctx.fillStyle = "rgba(220,170,170,0.85)";
-    ctx.fillText("Your saves have been erased.", W / 2, H / 2 + big * 0.7);
-    ctx.textBaseline = "alphabetic";
   },
 
   /* ----------------------------- title screen ---------------------------- */
@@ -305,13 +284,17 @@ Object.assign(Game.prototype, {
     for (const e of this.enemies) {
       if (!e.alive) continue;
       const cfg = ENEMY_TYPES[e.type], alert = e.anim === "alert";
-      const grp = alert ? cfg.ow.alert : cfg.ow.idle;
-      const fps = alert ? 9 : cfg.boss ? 4 : 2.5;
+      const walking = !alert && e.wander && e.wander.moving;
+      const grp = alert ? cfg.ow.alert : walking && cfg.ow.walk ? cfg.ow.walk : cfg.ow.idle;
+      const fps = alert ? 9 : walking ? 8 : cfg.boss ? 4 : 2.5;
       const fr = Math.floor((e.animT || 0) / (1000 / fps)) % ANIM_FRAMES[grp];
       const img = art[`${grp}_${fr}`];
       const w = cfg.ow.tiles;
+      // battle.flip marks art that faces left; flip it whenever it walks the other way
+      const artFacesLeft = !!cfg.battle.flip;
+      const flip = e.face === 1 ? artFacesLeft : e.face === -1 ? !artFacesLeft : false;
       renderables.push({ sortY: e.y, draw: () => {
-        this.drawSprite(img, e.x, e.y, w, false, cfg.battle.smooth);
+        this.drawSprite(img, e.x, e.y, w, flip, cfg.battle.smooth);
       }});
     }
     const allyHere = p.party.some(m => m.id === "ally");
@@ -442,9 +425,9 @@ Object.assign(Game.prototype, {
 
   /* a spinning sword + "Saving" tag in the bottom-left while autosaving */
   drawAutosave() {
-    const ctx = this.ctx, H = this.cv.height, a = this.autosaveAnim;
+    const ctx = this.ctx, W = this.cv.width, H = this.cv.height, a = this.autosaveAnim;
     const fade = Math.min(1, Math.min(a.t, 2000 - a.t + 1700) / 350);   // ease in & out
-    const cx = 52, cy = H - 52, ang = this.t / 200;
+    const cx = W - 150, cy = H - 52, ang = this.t / 200;     // bottom-right: the minimap owns bottom-left
     ctx.save();
     ctx.globalAlpha = Math.max(0, fade);
     // soft dark disc behind the icon
@@ -523,22 +506,10 @@ Object.assign(Game.prototype, {
     this.drawWindow(boxX, boxY, mapW + pad * 2, mapH + pad * 2);
     const mx = boxX + pad, my = boxY + pad;
 
-    // chest tiles are solid, but shouldn't betray themselves as dark squares
-    const chestTiles = new Set((w.chests || []).map(c => c.ty * MAP_W + c.tx));
-
-    // terrain: blocked tiles dark, walkable tinted by ground type
-    for (let ty = 0; ty < MAP_H; ty++) {
-      for (let tx = 0; tx < MAP_W; tx++) {
-        let col;
-        if (w.blocked[ty][tx] && !chestTiles.has(ty * MAP_W + tx)) col = "#16241b";
-        else {
-          const g = w.ground[ty][tx];
-          col = g === G_DIRT ? "#6b5836" : (g === G_WOOD || g === G_INN) ? "#6e4f33" : g === G_STONE ? "#5a5d63" : g === G_BONE ? "#4a4233" : "#34603a";
-        }
-        ctx.fillStyle = col;
-        ctx.fillRect(mx + tx * cell, my + ty * cell, cell, cell);
-      }
-    }
+    // terrain is painted once per area into w._mini; anything that changes
+    // `blocked` (gate opening, troll dying, Elara leaving her seat) clears it
+    if (!w._mini) w._mini = this.paintMinimapTerrain(w, cell);
+    ctx.drawImage(w._mini, mx, my);
 
     const dot = (tx, ty, color, r) => {
       const cx = mx + tx * cell, cy = my + ty * cell;
@@ -558,6 +529,28 @@ Object.assign(Game.prototype, {
     dot(p.x / TILE, p.y / TILE, "#ffffff", 3);
     ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(mx + (p.x / TILE) * cell, my + (p.y / TILE) * cell, 3, 0, 7); ctx.stroke();
+  },
+
+  paintMinimapTerrain(w, cell) {
+    const c = document.createElement("canvas");
+    c.width = MAP_W * cell; c.height = MAP_H * cell;
+    const g2 = c.getContext("2d");
+    // chest tiles are solid, but shouldn't betray themselves as dark squares
+    const chestTiles = new Set((w.chests || []).map(ch => ch.ty * MAP_W + ch.tx));
+    // blocked tiles dark, walkable tinted by ground type
+    for (let ty = 0; ty < MAP_H; ty++) {
+      for (let tx = 0; tx < MAP_W; tx++) {
+        let col;
+        if (w.blocked[ty][tx] && !chestTiles.has(ty * MAP_W + tx)) col = "#16241b";
+        else {
+          const g = w.ground[ty][tx];
+          col = g === G_DIRT ? "#6b5836" : (g === G_WOOD || g === G_INN) ? "#6e4f33" : g === G_STONE ? "#5a5d63" : g === G_BONE ? "#4a4233" : "#34603a";
+        }
+        g2.fillStyle = col;
+        g2.fillRect(tx * cell, ty * cell, cell, cell);
+      }
+    }
+    return c;
   },
 
   /* stacked toast notifications (quest updates etc.), top-right, newest on top */
@@ -580,8 +573,9 @@ Object.assign(Game.prototype, {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx;
     const a = Math.min(1, this.flash.t / 300);
     ctx.globalAlpha = a;
-    const w = Math.min(W - 40, ctx.measureText(this.flash.text).width + 80);
-    this.drawWindow((W - 360) / 2, H - 120, 360, 46);
+    ctx.font = "17px Georgia, serif";                // measure in the font it's drawn with
+    const w = Math.min(W - 40, Math.max(360, ctx.measureText(this.flash.text).width + 60));
+    this.drawWindow((W - w) / 2, H - 120, w, 46);
     this.text(this.flash.text, W / 2, H - 90, { align: "center", size: 17, color: "#ffe9b0" });
     ctx.globalAlpha = 1;
   },
@@ -1085,17 +1079,12 @@ Object.assign(Game.prototype, {
     if (!this.ui) return;
     if (this.ui.screen === "equip") return this.onEquipMouse(type, mx, my);
     if (this.ui.screen !== "skills") return;
-    const ui = this.ui, p = this.player, c = this.activeChar(), L = this.skillLayout();
+    const ui = this.ui, c = this.activeChar(), L = this.skillLayout();
     const hit = r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
-    while (c.skills.length < L.n) c.skills.push(null);
-    c.skills.length = L.n;
-    // a skill is usable if purchased, or (for non-shop skills) level-unlocked
-    const known = id => {
-      const sk = SKILL_BY_ID[id]; if (!sk) return false;
-      return p.boughtSkills.includes(id) || (!sk.shop && p.lv >= sk.unlock);
-    };
+    this.fitSkillSlots(c);
     if (type === "down") {
-      for (const r of L.rows) if (hit(r) && known(r.skill.id)) { ui.drag = { id: r.skill.id, from: "list", mx, my }; return; }
+      L.rows.forEach((r, i) => { if (hit(r)) ui.sel = i; });   // clicking also moves the keyboard cursor
+      for (const r of L.rows) if (hit(r) && this.skillKnown(r.skill.id)) { ui.drag = { id: r.skill.id, from: "list", mx, my }; return; }
       for (const s of L.slots) if (hit(s) && c.skills[s.i]) { ui.drag = { id: c.skills[s.i], from: "slot", slot: s.i, mx, my }; return; }
     } else if (type === "move" && ui.drag) {
       ui.drag.mx = mx; ui.drag.my = my; ui.hover = -1;
@@ -1114,14 +1103,15 @@ Object.assign(Game.prototype, {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx, p = this.player, ui = this.ui, art = this.art;
     const c = this.activeChar();
     const L = this.skillLayout();
-    while (c.skills.length < L.n) c.skills.push(null); c.skills.length = L.n;
+    this.fitSkillSlots(c);
     this.drawWindow(L.x, L.y, L.w, L.h);
     this.text("SKILLS", L.x + 28, L.y + 44, { size: 24, bold: true, color: "#ffe9a0" });
     this.text("SKILL SLOTS:  " + L.n, L.x + L.w - 28, L.y + 44, { size: 19, align: "right", color: "#9fd8ff" });
     this.drawCharTabs(L.x + 28, L.y + 78);
-    this.text("Drag a skill into a slot.  Drag a slot out to remove.", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
+    this.text("ENTER equips / removes the selected skill  ·  or drag with the mouse", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
 
     // skill list
+    L.rows.forEach((r, i) => { if (i === ui.sel && !ui.drag) this.cursor(r.x - 22, r.y + r.h / 2); });
     for (const r of L.rows) {
       const s = r.skill, owned = p.boughtSkills.includes(s.id);
       const locked = !owned && (s.shop || p.lv < s.unlock), equipped = c.skills.includes(s.id);
@@ -1147,7 +1137,7 @@ Object.assign(Game.prototype, {
 
     // slots
     this.text("EQUIPPED", L.slotX, L.slotY - 14, { size: 15, color: "#9fb0e8" });
-    if (L.n === 0) this.text("Reach Level 2 to unlock a slot.", L.slotX, L.slotY + 30, { size: 15, color: "#cfd6ff" });
+    if (L.n === 0) this.text("Reach Level 3 to unlock a slot.", L.slotX, L.slotY + 30, { size: 15, color: "#cfd6ff" });
     for (const s of L.slots) {
       ctx.fillStyle = ui.hover === s.i && ui.drag ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
       ctx.strokeStyle = "rgba(220,228,255,0.7)"; ctx.lineWidth = 2;
@@ -1165,7 +1155,7 @@ Object.assign(Game.prototype, {
       ctx.globalAlpha = 0.9; ctx.drawImage(art[sk.icon], ui.drag.mx - 28, ui.drag.my - 28, 56, 56); ctx.globalAlpha = 1;
     }
     const tab = this.player.party.some(m => m.id === "ally") ? "← →  switch character  ·  " : "";
-    this.text(tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
+    this.text("↑ ↓  select  ·  ENTER  equip / remove  ·  " + tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
   },
 
   /* a small two-tab header on Skills/Equip showing whose loadout we're editing */
@@ -1198,18 +1188,23 @@ Object.assign(Game.prototype, {
   equipLayout() {
     const W = this.cv.width, H = this.cv.height;
     const x = 40, y = 36, w = W - 80, h = H - 110;
-    const listX = x + 36, listY = y + 110, rowH = 64;
-    const rows = this.player.equipOwned.map((id, i) =>
-      ({ id, item: EQUIP_BY_ID[id], x: listX, y: listY + i * rowH, w: 380, h: 54 }));
+    const listX = x + 36, listY = y + 130, rowH = 64;
+    // only as many rows as fit; the window scrolls to keep the selection visible
+    const owned = this.player.equipOwned;
+    const visible = Math.max(1, Math.floor((y + h - 50 - listY) / rowH));
+    const sel = (this.ui && this.ui.sel) || 0;
+    const start = Math.max(0, Math.min(owned.length - visible, sel - Math.floor(visible / 2)));
+    const rows = owned.slice(start, start + visible).map((id, k) =>
+      ({ id, idx: start + k, item: EQUIP_BY_ID[id], x: listX, y: listY + k * rowH, w: 380, h: 54 }));
     const ss = 84, gap = 30, slotX = x + w - 300, slotY = y + 126;
     const slots = EQUIP_SLOTS.map((slot, i) => ({ slot, x: slotX, y: slotY + i * (ss + gap), w: ss, h: ss }));
-    return { x, y, w, h, rows, slots, listX, listY, slotX, slotY };
+    return { x, y, w, h, rows, slots, listX, listY, slotX, slotY, start, visible, total: owned.length };
   },
   onEquipMouse(type, mx, my) {
     const ui = this.ui, c = this.activeChar(), L = this.equipLayout();
     const hit = r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
     if (type === "down") {
-      for (const r of L.rows) if (hit(r)) { ui.drag = { id: r.id, from: "list", mx, my }; return; }
+      for (const r of L.rows) if (hit(r)) { ui.sel = r.idx; ui.drag = { id: r.id, from: "list", mx, my }; return; }
       for (const s of L.slots) { const id = c.equip[s.slot]; if (id && hit(s)) { ui.drag = { id, from: "slot", slot: s.slot, mx, my }; return; } }
     } else if (type === "move" && ui.drag) {
       ui.drag.mx = mx; ui.drag.my = my; ui.hover = null;
@@ -1217,12 +1212,7 @@ Object.assign(Game.prototype, {
     } else if (type === "up" && ui.drag) {
       let drop = null; for (const s of L.slots) if (hit(s)) drop = s.slot;
       const item = EQUIP_BY_ID[ui.drag.id];
-      if (drop && item.slot === drop) {
-        // a single gear instance can only be worn by one character at a time
-        const other = ui.target === "ally" ? this.player : (this.player.party.find(m => m.id === "ally") || null);
-        if (other && other.equip[drop] === ui.drag.id) other.equip[drop] = null;
-        c.equip[drop] = ui.drag.id;
-      }
+      if (drop && item.slot === drop) this.wearGear(c, ui.drag.id);
       else if (drop === null && ui.drag.from === "slot") c.equip[ui.drag.slot] = null;  // dragged out = remove
       ui.drag = null; ui.hover = null;
     }
@@ -1266,11 +1256,12 @@ Object.assign(Game.prototype, {
     this.text("ATK " + this.atkTotalFor(c) + "    DEF " + this.defTotalFor(c),
       L.x + L.w - 28, L.y + 44, { size: 19, align: "right", color: "#9fd8ff" });
     this.drawCharTabs(L.x + 28, L.y + 78);
-    this.text("Drag gear into its slot.  Drag a slot out to remove.", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
+    this.text("ENTER wears / removes the selected gear  ·  or drag with the mouse", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
 
     // owned gear list
     const other = ui.target === "ally" ? p : (p.party.find(m => m.id === "ally") || null);
     for (const r of L.rows) {
+      if (r.idx === ui.sel && !ui.drag) this.cursor(r.x - 22, r.y + r.h / 2);
       const it = r.item, worn = c.equip[it.slot] === it.id;
       const wornByOther = other && other.equip[it.slot] === it.id;
       ctx.globalAlpha = (ui.drag && ui.drag.id === it.id && ui.drag.from === "list") ? 0.35 : 1;
@@ -1284,6 +1275,9 @@ Object.assign(Game.prototype, {
       ctx.globalAlpha = 1;
     }
     if (!L.rows.length) this.text("(no gear)", L.listX, L.listY + 20, { size: 18, color: "#9aa" });
+    if (L.start > 0) this.text("▲", L.listX + 190, L.listY - 8, { align: "center", size: 14, color: "#ffe9a0" });
+    if (L.start + L.visible < L.total)
+      this.text("▼", L.listX + 190, L.listY + L.visible * 64 + 6, { align: "center", size: 14, color: "#ffe9a0" });
 
     // slots
     this.text("WORN", L.slotX, L.slotY - 16, { size: 15, color: "#9fb0e8" });
@@ -1304,7 +1298,7 @@ Object.assign(Game.prototype, {
 
     if (ui.drag) this.drawEquipIcon(ui.drag.mx - 28, ui.drag.my - 28, 56, EQUIP_BY_ID[ui.drag.id]);
     const tab = this.player.party.some(m => m.id === "ally") ? "← →  switch character  ·  " : "";
-    this.text(tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
+    this.text("↑ ↓  select  ·  ENTER  wear / remove  ·  " + tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
   },
 
   drawMainMenu() {
@@ -1712,8 +1706,10 @@ Object.assign(Game.prototype, {
 
       const tx = listX + 16, ty = y + rowH / 2;
       this.text(s.name || "—", tx, ty - 4, { size: 18, bold: true, color: "#ffe9a0" });
-      const meta = `LV ${s.lv}  ·  ${(s.difficulty || "normal").toUpperCase()}  ·  ${s.area || "?"}`;
+      const meta = `LV ${s.lv}  ·  ${(s.difficulty || "normal").toUpperCase()}  ·  ${areaName(s.area)}`;
       this.text(meta, tx, ty + 16, { size: 13, color: "#cfd6ff" });
+      if (isSel && this.saveDelArm === s.id)
+        this.text("Press DEL again to delete", listX + listW - 16, ty - 14, { size: 13, bold: true, color: "#ff8a7a", align: "right" });
 
       const when = s.at ? new Date(s.at) : null;
       const stamp = when

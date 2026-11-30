@@ -6,10 +6,6 @@ class Game {
 
     this.newGame();             // build the world + a fresh hero (re-run by New Game)
 
-    // anti-cheat: disabled for the ?dev test harnesses, active for real play
-    this.devMode = /(?:[?&#])dev\b/i.test(location.search + location.hash);
-    this.cheated = false;
-
     // --- screen / flow state ---
     this.state = "title";       // title | difficulty | name | overworld
     this.t = 0;                 // running clock (ms), for animation
@@ -17,6 +13,7 @@ class Game {
     this.fade = 1;              // 1 = black; fades in on load
     this.exiting = false; this.exitTo = null;
     this.hud = document.getElementById("hud");
+    this.hudArea = document.getElementById("hud-area");
 
     this.keys = {};
     addEventListener("keydown", e => {
@@ -32,6 +29,11 @@ class Game {
       this.keys[key] = true;              // continuous (movement) state
     });
     addEventListener("keyup", e => { this.keys[e.key.toLowerCase()] = false; });
+    // drop held keys when the window loses focus, or the hero keeps walking after an Alt-Tab
+    addEventListener("blur", () => { this.keys = {}; });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.keys = {}; });
+    // another tab changed the saves: re-read them next time
+    addEventListener("storage", e => { if (!e.key || e.key === SAVE_KEY) this._saves = null; });
 
     // mouse (used for skill drag & drop)
     const toCanvas = e => {
@@ -67,7 +69,8 @@ class Game {
       const w = this.areas[id];
       w.enemies = w.enemyDefs.map(d => ({
         id: d.id, type: d.type, x: d.tx * TILE + TILE / 2, y: d.ty * TILE + TILE,
-        alive: true, anim: "idle", animT: Math.random() * 1000,
+        homeX: d.tx * TILE + TILE / 2, homeY: d.ty * TILE + TILE, footprint: d.footprint,
+        alive: true, anim: "idle", animT: Math.random() * 1000, face: 0, wander: null,
       }));
       w.npcs = (w.npcs || []).map(n => ({
         ...n, x: n.tx * TILE + TILE / 2, y: (n.ty + 1) * TILE, animT: Math.random() * 1000,
@@ -88,7 +91,7 @@ class Game {
       lv: 1, exp: 0, expNext: 24,
       hp: 30, maxhp: 30, mp: 8, maxmp: 8,
       atk: 9, def: 5, gold: 150,
-      skills: [],          // equipped skill ids (slots = floor(LV/2))
+      skills: [],          // equipped skill ids (slots = floor(LV/3), see skillSlots)
       boughtSkills: [],    // skills purchased at the Spell Store (usable early)
       party: [],           // recruited allies, e.g. [{ id:'ally', name:'ELARA', sprite:'ally_idle' }]
       equipOwned: ["wood_sword", "cloak"],          // gear in the pack
@@ -138,7 +141,7 @@ class Game {
 
   /* discrete key presses, routed by screen */
   onKey(key) {
-    if (this.cheated || this.exiting) return;
+    if (this.exiting) return;
     if (this.state === "title") {
       if (key === "arrowup" || key === "w" || key === "arrowdown" || key === "s")
         { this.titleSel ^= 1; this.audio.play("move"); }            // toggle the two options
@@ -167,10 +170,17 @@ class Game {
       const list = this.listSaves(); const n = list.length;
       if (!n) { this.beginTransition("title"); return; }
       this.saveSel = Math.min(this.saveSel || 0, n - 1);
+      const isDel = key === "delete" || key === "backspace";
+      const armed = this.saveDelArm && this.saveDelArm === list[this.saveSel].id;
+      if (!isDel) this.saveDelArm = null;             // any other key cancels a pending delete
       if (key === "arrowup" || key === "w") this.saveSel = (this.saveSel + n - 1) % n;
       else if (key === "arrowdown" || key === "s") this.saveSel = (this.saveSel + 1) % n;
       else if (key === "escape") this.beginTransition("title");
-      else if (key === "delete" || key === "backspace") {
+      else if (isDel && !armed) {                      // first press: ask to confirm
+        this.saveDelArm = list[this.saveSel].id; this.audio.play("cancel");
+      }
+      else if (isDel) {                                // second press: delete
+        this.saveDelArm = null;
         this.deleteSave(list[this.saveSel].id);
         const remaining = this.listSaves();
         if (!remaining.length) this.beginTransition("title");
@@ -259,18 +269,76 @@ class Game {
         else this.flash = { text: pick + " — not implemented yet", t: 1400 };
       }
     } else if (ui.screen === "bestiary") {
-      const n = CARD_MONSTERS.length, cols = ui.cols || 5;   // cols set by the renderer to match its grid
-      if (key === "arrowleft" || key === "a") { ui.sel = (ui.sel + n - 1) % n; this.audio.play("move"); }
-      else if (key === "arrowright" || key === "d") { ui.sel = (ui.sel + 1) % n; this.audio.play("move"); }
-      else if (key === "arrowup" || key === "w") { ui.sel = (ui.sel + n - cols) % n; this.audio.play("move"); }
-      else if (key === "arrowdown" || key === "s") { ui.sel = (ui.sel + cols) % n; this.audio.play("move"); }
+      this.gridNav(key, CARD_MONSTERS.length, ui.cols || 5);   // cols set by the renderer to match its grid
     } else if (ui.screen === "achievements") {
-      const n = ACHIEVEMENTS.length, cols = ui.cols || 4;   // cols set by the renderer to match its grid
-      if (key === "arrowleft" || key === "a") { ui.sel = (ui.sel + n - 1) % n; this.audio.play("move"); }
-      else if (key === "arrowright" || key === "d") { ui.sel = (ui.sel + 1) % n; this.audio.play("move"); }
-      else if (key === "arrowup" || key === "w") { ui.sel = (ui.sel + n - cols) % n; this.audio.play("move"); }
-      else if (key === "arrowdown" || key === "s") { ui.sel = (ui.sel + cols) % n; this.audio.play("move"); }
+      this.gridNav(key, ACHIEVEMENTS.length, ui.cols || 4);
+    } else if (ui.screen === "skills") {
+      if (this.listNav(key, SKILLS.length)) return;
+      if (key === "enter" || key === " ") this.toggleSkill(this.activeChar(), SKILLS[ui.sel].id);
+    } else if (ui.screen === "equip") {
+      const owned = this.player.equipOwned;
+      if (!owned.length) return;
+      ui.sel = Math.min(ui.sel, owned.length - 1);
+      if (this.listNav(key, owned.length)) return;
+      if (key === "enter" || key === " ") this.toggleGear(this.activeChar(), owned[ui.sel]);
     }
+  }
+  /* up/down through a vertical list of n rows (this.ui.sel); true if handled */
+  listNav(key, n) {
+    const ui = this.ui;
+    if (key === "arrowup" || key === "w") ui.sel = (ui.sel + n - 1) % n;
+    else if (key === "arrowdown" || key === "s") ui.sel = (ui.sel + 1) % n;
+    else return false;
+    this.audio.play("move"); return true;
+  }
+  /* arrows / WASD through a grid of n cells laid out `cols` wide (this.ui.sel) */
+  gridNav(key, n, cols) {
+    const ui = this.ui;
+    if (key === "arrowleft" || key === "a") ui.sel = (ui.sel + n - 1) % n;
+    else if (key === "arrowright" || key === "d") ui.sel = (ui.sel + 1) % n;
+    else if (key === "arrowup" || key === "w") ui.sel = (ui.sel + n - cols) % n;
+    else if (key === "arrowdown" || key === "s") ui.sel = (ui.sel + cols) % n;
+    else return;
+    this.audio.play("move");
+  }
+
+  /* ------------------------ skill & gear loadouts ------------------------ */
+  /* usable if purchased, or (for non-shop skills) unlocked by the hero's level */
+  skillKnown(id) {
+    const sk = SKILL_BY_ID[id], p = this.player; if (!sk) return false;
+    return p.boughtSkills.includes(id) || (!sk.shop && p.lv >= sk.unlock);
+  }
+  /* pad / trim a character's skill slots to the current slot count */
+  fitSkillSlots(c) {
+    const n = skillSlots(this.player.lv);
+    while (c.skills.length < n) c.skills.push(null);
+    c.skills.length = n;
+    return n;
+  }
+  /* keyboard: equip a skill into the first free slot, or take it off if worn */
+  toggleSkill(c, id) {
+    const n = this.fitSkillSlots(c), sk = SKILL_BY_ID[id];
+    const nope = text => { this.flash = { text, t: 1500 }; this.audio.play("cancel"); };
+    if (!this.skillKnown(id)) return nope(sk.shop ? "Buy it at the Skill Shop first." : "Unlocks at Level " + sk.unlock + ".");
+    const at = c.skills.indexOf(id);
+    if (at >= 0) { c.skills[at] = null; this.audio.play("cancel"); return; }
+    if (!n) return nope("Skill slots unlock at Level 3.");
+    const free = c.skills.indexOf(null);
+    if (free < 0) return nope("All slots are full — remove a skill first.");
+    c.skills[free] = id; this.audio.play("confirm");
+  }
+  /* put a piece of gear on `c`; one copy can only be worn by one character */
+  wearGear(c, id) {
+    const slot = EQUIP_BY_ID[id].slot;
+    const other = c === this.player ? (this.getChar("ally")) : this.player;
+    if (other && other.equip[slot] === id) other.equip[slot] = null;
+    c.equip[slot] = id;
+  }
+  /* keyboard: wear the gear, or take it off if it's already worn */
+  toggleGear(c, id) {
+    const slot = EQUIP_BY_ID[id].slot;
+    if (c.equip[slot] === id) { c.equip[slot] = null; this.audio.play("cancel"); }
+    else { this.wearGear(c, id); this.audio.play("confirm"); }
   }
 
   /* open the nearest unopened chest the hero is standing beside */
@@ -306,7 +374,7 @@ class Game {
   tryTalkNPC() {
     const p = this.player;
     for (const n of (this.npcs || [])) {
-      if (n.ally && this.hasAlly(n)) continue;       // already recruited; she's a follower now
+      if (n.ally && this.hasAlly()) continue;       // already recruited; she's a follower now
       if (Math.hypot(p.x - n.x, p.y - (n.y - TILE / 2)) > TILE * 1.8) continue;
       // NPC dialogue ALWAYS shows the NPC's own overworld sprite — never the hero's portrait.
       if (n.shop) {
@@ -348,7 +416,7 @@ class Game {
         } else {
           this.dialogue = { name: n.name, page: 0, portrait: n.portrait, lines: [
             ["So you're the pair the boss spoke of.", "Good. Koro needs blades it can trust."],
-            ["The road to Xal'Korr is open.", "Pelreth is waiting. Move swiftly."],
+            ["The road to Xal'Korr is open.", "Peleth is waiting. Move swiftly."],
             ["Wait. The door...", "I didn't send for anyone else."],
           ], onClose: () => this.startMercScene(n) };
         }
@@ -366,7 +434,27 @@ class Game {
     return false;
   }
 
-  hasAlly(n) { return this.player.party.some(m => m.id === "ally"); }
+  hasAlly() { return this.player.party.some(m => m.id === "ally"); }
+
+  /* Elara has joined: take her NPC out of the inn and free the seat she held */
+  removeContactFromInn() {
+    const inn = this.areas.koro_inn; if (!inn) return;
+    for (const n of inn.npcs) if (n.ally) inn.blocked[n.ty][n.tx] = false;
+    inn.npcs = inn.npcs.filter(n => !n.ally);
+    inn._mini = null;                                // minimap terrain changed
+    if (this.world === inn) this.npcs = inn.npcs;
+  }
+  /* slain enemies with a solid footprint (the troll) stop blocking their tiles */
+  applyEnemyFootprints() {
+    for (const id in this.areas) {
+      const w = this.areas[id];
+      for (const e of w.enemies) {
+        if (e.alive || !e.footprint) continue;
+        for (const [x, y] of e.footprint) w.blocked[y][x] = false;
+        w._mini = null;
+      }
+    }
+  }
 
   /* ------------------------------- arena -------------------------------- */
   /* the Arena Master: a bit of patter, then a yes/no to enter the next bout.
@@ -429,14 +517,14 @@ class Game {
 
   /* open the "Name the Contact" entry box before the recruit finalises */
   beginNameContact(n) {
-    if (this.hasAlly(n)) return;
+    if (this.hasAlly()) return;
     this.naming = { title: "NAME THE CONTACT", buf: "ELARA", onDone: name => this.recruitAlly(n, name) };
   }
 
   /* Elara joins: add to the party, drop her from the inn, start her following */
   recruitAlly(n, name) {
     const p = this.player;
-    if (this.hasAlly(n)) return;
+    if (this.hasAlly()) return;
     const nm = (name || n.name).toUpperCase();
     const lv = p.lv;
     p.party.push({
@@ -448,8 +536,7 @@ class Game {
       skills: [],                                  // her equipped skill slots (shared catalog)
       equip: { weapon: null, armor: null },        // her worn gear (shared catalog)
     });
-    this.npcs = this.npcs.filter(x => x !== n);
-    if (this.world.npcs) this.world.npcs = this.world.npcs.filter(x => x !== n);
+    this.removeContactFromInn();
     this.seedTrail();
     this.completeQuest("find_contact");
     this.flash = { text: nm + " joined the party!", t: 1800 };
@@ -506,12 +593,14 @@ class Game {
      null if the objective isn't reachable from here. */
   questMarkerTile() {
     const q = this.activeQuest(); if (!q) return null;
-    const w = this.world;
+    const w = this.world, area = this.area;
     const eastExit = () => {
       const ex = (w.exits || []).find(e => e.side === "east");
       return ex ? { tx: MAP_W - 2, ty: (ex.ty0 + ex.ty1) / 2 } : null;
     };
     const portalTo = pred => { const pp = (w.portals || []).find(pred); return pp ? { tx: pp.tx, ty: pp.ty } : null; };
+    // inside a Koro building, the way onward is always back out the door
+    const doorOut = () => portalTo(p => p.to === "koro" || p.to === "worldmap");
     if (q.id === "defeat_troll") {
       const boss = (this.enemies || []).find(e => e.alive && ENEMY_TYPES[e.type] && ENEMY_TYPES[e.type].boss);
       if (boss) return { tx: boss.x / TILE, ty: boss.y / TILE - 0.5 };
@@ -520,11 +609,14 @@ class Game {
     if (q.id === "find_contact") {
       const elara = (this.npcs || []).find(n => n.ally);
       if (elara) return { tx: elara.x / TILE, ty: elara.y / TILE - 0.5 };
-      return portalTo(p => p.to === "koro_inn") || eastExit();   // not inside yet: head for the inn door
+      if (area === "koro") return portalTo(p => p.to === "koro_inn");
+      if (area === "worldmap") return portalTo(p => p.to === "koro");
+      return doorOut() || eastExit();
     }
     if (q.id === "reach_xalkorr") {
-      return portalTo(p => p.to === "worldmap")
-        || (this.area === "worldmap" ? { tx: (MAP_W / 2) | 0, ty: 2 } : eastExit());
+      if (area === "worldmap") return portalTo(p => p.to === "xalkorr");
+      if (area === "koro") return portalTo(p => p.to === "worldmap");
+      return doorOut() || eastExit();
     }
     return eastExit();   // reach_koro (default): press on east toward town
   }
@@ -732,39 +824,14 @@ class Game {
   beginTransition(to) { this.exiting = true; this.exitTo = to; }
 
   resetRunStats() {
-    this.stats = { kills: 0, dmgDealt: 0, skillUses: {}, lastKiller: null, byType: {}, chests: 0, visited: {}, arenaWins: 0 };
+    this.stats = freshRunStats();
     this.ach = {};               // fresh run -> empty trophy case
     this.runId = "r_" + Date.now() + "_" + Math.floor(Math.random() * 1e6).toString(36);
   }
 
-  /* --------------------------- anti-cheat tripwire ---------------------------
-   * The hero's base stats are fully determined by level, so any console/save
-   * tampering leaves an impossible state we can spot with no false positives. */
+  /* the hero's base stats at a given level (level-ups add +6 HP, +2 MP, +2 ATK, +1 DEF) */
   expectedBase(lv) {
     return { maxhp: 30 + 6 * (lv - 1), maxmp: 8 + 2 * (lv - 1), atk: 9 + 2 * (lv - 1), def: 5 + 1 * (lv - 1) };
-  }
-  checkIntegrity() {
-    if (this.cheated) return;
-    const p = this.player; if (!p) return;
-    const L = p.lv;
-    let bad = !Number.isFinite(L) || L < 1 || L > 200;
-    if (!bad) {
-      const e = this.expectedBase(L);
-      if (p.maxhp !== e.maxhp || p.maxmp !== e.maxmp || p.atk !== e.atk || p.def !== e.def) bad = true;
-      else if (p.hp > p.maxhp || p.mp > p.maxmp || p.hp < 0 || p.mp < 0) bad = true;
-      else if (!Number.isFinite(p.gold) || p.gold < 0 || p.gold > 9000000) bad = true;
-    }
-    if (bad) this.cheatDetected();
-  }
-  /* nuke every save and freeze on the DON'T CHEAT screen */
-  cheatDetected() {
-    if (this.cheated) return;
-    this.cheated = true;
-    try { localStorage.clear(); } catch (e) {}
-    this.state = "cheater"; this.fade = 0;
-    this.battle = this.encounter = this.transition = null;
-    this.ui = this.shop = this.cardshop = this.dialogue = this.prompt = this.naming = null;
-    if (this.hud) this.hud.style.display = "none";
   }
 
   /* enter the You Died screen — called from endBattle on a loss */
@@ -790,8 +857,9 @@ class Game {
         this.titleSel = 0;
         this.beginTransition("title");
       } else {
-        // Continue from death: load most recent save and revive at full HP/MP
-        if (this.loadGame()) {
+        // Continue from death: load this run's most recent save and revive at full HP/MP
+        const mine = this.listSaves().find(s => s.runId === this.runId);
+        if (mine && this.loadGame(mine.id)) {
           const p = this.player;
           p.hp = p.maxhp; p.mp = p.maxmp;
           this.beginTransition("overworld");
@@ -801,16 +869,22 @@ class Game {
   }
 
   /* ------------------------------ save / load ----------------------------
-   * Saves live in a list under localStorage key "game_saves_v1".
+   * Saves live in a list under localStorage key SAVE_KEY ("game_saves_v1").
    * Each entry has its own id + timestamp; a new entry is pushed every
    * time the player saves (manual or autosave). Cap = SAVE_CAP. */
+  /* parsed once and cached: the title and save-select screens ask every frame */
   listSaves() {
-    try { return JSON.parse(localStorage.getItem("game_saves_v1")) || []; }
-    catch (e) { return []; }
+    if (!this._saves) {
+      try { this._saves = JSON.parse(localStorage.getItem(SAVE_KEY)) || []; }
+      catch (e) { this._saves = []; }
+    }
+    return this._saves.slice();
   }
+  /* returns false if the browser refused the write (storage full / disabled) */
   writeSaves(list) {
-    try { localStorage.setItem("game_saves_v1", JSON.stringify(list.slice(0, 30))); }
-    catch (e) {}
+    this._saves = list.slice(0, SAVE_CAP);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(this._saves)); return true; }
+    catch (e) { return false; }
   }
   hasSave() { return this.listSaves().length > 0; }
   deleteSave(id) {
@@ -841,18 +915,19 @@ class Game {
       stats: { ...this.stats, skillUses: { ...this.stats.skillUses } },
       px: p.x, py: p.y, at: now,
     };
-    try {
-      const list = this.listSaves();
-      list.unshift(data);
-      this.writeSaves(list);
-      if (!silent) this.flash = { text: "Game saved!", t: 1500 };
-    } catch (e) { if (!silent) this.flash = { text: "Save failed.", t: 1500 }; }
+    const list = this.listSaves();
+    list.unshift(data);
+    const ok = this.writeSaves(list);
+    if (!silent) this.flash = { text: ok ? "Game saved!" : "Save failed.", t: 1500 };
   }
   /* loadGame(id?) — loads the save with the given id, or the most recent. */
   loadGame(id) {
     const list = this.listSaves();
     const data = id ? list.find(s => s.id === id) : list[0];
     if (!data) return false;
+    // start from a freshly built world, so nothing from the run that was just
+    // played (a recruited Elara, an opened gate, dead enemies) leaks into this save
+    this.newGame();
     const p = this.player;
     Object.assign(p, {
       name: data.name, lv: data.lv, exp: data.exp, expNext: data.expNext,
@@ -887,8 +962,10 @@ class Game {
     const dead = data.dead || { forest: data.dead };  // tolerate v1 saves (flat array)
     for (const id in this.areas)
       this.areas[id].enemies.forEach((e, i) => { e.alive = !(dead[id] && dead[id][i]); });
-    this.mercSceneDone = !!data.mercSceneDone;
     this.mercDefeated = !!data.mercDefeated;
+    // older builds let you run from the inn fight, which left saves with the scene
+    // played but the gate shut forever; let the scene play again in that case
+    this.mercSceneDone = !!data.mercSceneDone && this.mercDefeated;
     // restore the quest log (tolerate old saves with none)
     this.quests = Array.isArray(data.quests) && data.quests.length
       ? data.quests.filter(q => QUESTS[q.id]).map(q => ({ id: q.id, done: !!q.done }))
@@ -897,7 +974,7 @@ class Game {
     this.cutscene = null;
     if (data.difficulty) this.difficulty = data.difficulty;
     this.difficultySel = { casual: 0, normal: 1, hard: 2, hardcore: 3 }[this.difficulty] ?? 1;
-    if (data.stats) this.stats = { kills: 0, dmgDealt: 0, skillUses: {}, lastKiller: null, byType: {}, chests: 0, visited: {}, arenaWins: 0, ...data.stats, skillUses: { ...(data.stats.skillUses || {}) }, byType: { ...(data.stats.byType || {}) }, visited: { ...(data.stats.visited || {}) } };
+    if (data.stats) this.stats = { ...freshRunStats(), ...data.stats, skillUses: { ...(data.stats.skillUses || {}) }, byType: { ...(data.stats.byType || {}) }, visited: { ...(data.stats.visited || {}) } };
     else this.resetRunStats();
     this.ach = { ...(data.ach || {}) };               // this run's earned achievements
     this.runId = data.runId || ("r_load_" + Date.now());
@@ -905,9 +982,11 @@ class Game {
     this.world = this.areas[this.area];
     this.enemies = this.world.enemies;
     this.npcs = this.world.npcs || [];
+    if (this.hasAlly()) this.removeContactFromInn();   // she's following the hero, not sitting at her table
+    this.applyEnemyFootprints();                        // a slain troll no longer blocks its lair
     if (p.party.length) this.seedTrail();
     // never resume onto a corpse: repair a missing/zero stat block to the level's
-    // formula values (keeps it consistent with the anti-cheat integrity check)
+    // formula values
     const eb = this.expectedBase(Number.isFinite(p.lv) && p.lv >= 1 ? p.lv : (p.lv = 1));
     if (!(p.maxhp > 0)) p.maxhp = eb.maxhp;
     if (!(p.maxmp >= 0)) p.maxmp = eb.maxmp;
@@ -937,9 +1016,6 @@ class Game {
 
   update(dt) {
     this.t += dt;
-
-    if (this.cheated) return;                         // frozen on the DON'T CHEAT screen
-    if (!this.devMode) this.checkIntegrity();         // catch tampered hero state
 
     // age out stacked toast notifications (they advance in every screen/state)
     if (this.notifs && this.notifs.length) {
@@ -981,6 +1057,8 @@ class Game {
     // keep the on-canvas world HUD hidden unless we're roaming
     const wantHud = this.state === "overworld" ? "block" : "none";
     if (this.hud && this.hud.style.display !== wantHud) this.hud.style.display = wantHud;
+    const hudName = areaName(this.area);
+    if (this.hudArea && this.hudArea.textContent !== hudName) this.hudArea.textContent = hudName;
 
     if (this.state === "battle") { this.updateBattle(dt); return; }
     if (this.state !== "overworld") return;
@@ -999,6 +1077,7 @@ class Game {
     if (this.encounter) { this.updateEncounter(dt); return; }
     if (this.cutscene) { this.updateCutscene(dt); return; }   // scripted scene: actors move, player frozen
     if (this.ui || this.dialogue || this.prompt || this.shop || this.cardshop || this.naming) { p.moving = false; p.frame = 0; return; }  // paused for UI
+    this.updateWanderers(dt);
 
     const k = this.keys;
     let dx = 0, dy = 0;
@@ -1035,6 +1114,64 @@ class Game {
     if (!this.dialogue && this.checkExits()) return;
     if (!this.dialogue && this.checkPortals()) return;
     if (!this.dialogue) this.checkEnemyProximity();
+  }
+
+  /* roaming foes wander around their spawn point: rest (lizards curl up and
+     sleep), pick a spot within WANDER_RANGE tiles of home, walk to it (stopping
+     at anything solid), rest again. They keep out of the area's safe zones. */
+  updateWanderers(dt) {
+    const RANGE = TILE * WANDER_RANGE, SPEED_PX = 0.75 * (dt / (1000 / 60));
+    const restFor = ow => {
+      const [lo, hi] = ow.nap || [1200, 3800];
+      return lo + Math.random() * (hi - lo);
+    };
+    const safe = this.safeSpots(this.world), R = SAFE_ZONE * TILE;
+    // distance from an enemy's body (feet minus half a tile, as in the encounter check) to the nearest safe spot
+    const safeDist = (x, y) => {
+      let d = Infinity;
+      for (const s of safe) d = Math.min(d, Math.hypot(x - s.x, y - TILE / 2 - s.y));
+      return d;
+    };
+    for (const e of this.enemies) {
+      const ow = ENEMY_TYPES[e.type].ow;
+      if (!e.alive || e.anim === "alert" || !ow.wander) continue;
+      const w = e.wander || (e.wander = { wait: Math.random() * restFor(ow), tx: e.x, ty: e.y, moving: false });
+      if (w.wait > 0) { w.wait -= dt; w.moving = false; continue; }
+      if (!w.moving) {                                   // choose the next spot near home, outside the safe zones
+        for (let tries = 0; tries < 8 && !w.moving; tries++) {
+          const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * RANGE;   // even spread over the disc
+          const tx = Math.max(TILE, Math.min(MAP_W * TILE - TILE, e.homeX + Math.cos(a) * r));
+          const ty = Math.max(TILE, Math.min(MAP_H * TILE - TILE, e.homeY + Math.sin(a) * r));
+          if (safeDist(tx, ty) > R) { w.tx = tx; w.ty = ty; w.moving = true; }
+        }
+        if (!w.moving) { w.wait = restFor(ow); continue; }   // nowhere suitable this time
+      }
+      const dx = w.tx - e.x, dy = w.ty - e.y, dist = Math.hypot(dx, dy);
+      const nx = e.x + (dx / (dist || 1)) * Math.min(SPEED_PX, dist);
+      const ny = e.y + (dy / (dist || 1)) * Math.min(SPEED_PX, dist);
+      // a step may not enter a safe zone (one already inside may only move outward)
+      const nd = safeDist(nx, ny);
+      const intoSafe = nd <= R && nd <= safeDist(e.x, e.y);
+      if (dist < 2 || intoSafe || this.blockedAt(nx, ny - 6)) {   // arrived, or bumped into something
+        w.moving = false; w.wait = restFor(ow); continue;
+      }
+      if (Math.abs(dx) > 0.5) e.face = dx > 0 ? 1 : -1;
+      e.x = nx; e.y = ny;
+    }
+  }
+  /* pixel points roaming enemies keep SAFE_ZONE tiles away from: the area's
+     start, every arrival point, every door tile and every map-edge exit.
+     Built once per area. */
+  safeSpots(w) {
+    if (w._safe) return w._safe;
+    const at = (tx, ty) => ({ x: tx * TILE + TILE / 2, y: ty * TILE + TILE / 2 });
+    const pts = [];
+    if (w.spawn) pts.push(at(w.spawn.tx, w.spawn.ty));
+    for (const k in (w.entries || {})) pts.push(at(w.entries[k].tx, w.entries[k].ty));
+    for (const d of (w.portals || [])) pts.push(at(d.tx, d.ty));
+    for (const ex of (w.exits || []))
+      for (let ty = ex.ty0; ty <= ex.ty1; ty++) pts.push(at(ex.side === "east" ? MAP_W - 1 : 0, ty));
+    return (w._safe = pts);
   }
 
   /* leave through a doorway in the wall -> begin a fade to the next room */
@@ -1157,7 +1294,10 @@ class Game {
     let track;
     if (s === "gameover") track = "death";
     else if (s === "battle") track = foe === "troll" ? "troll" : foe === "mercenary" ? "merc" : "battle";
-    else if (s === "overworld") track = mercScene ? "merc" : area.startsWith("koro") ? "koro" : "overworld";
+    else if (s === "overworld") track = mercScene ? "merc"
+      : area.startsWith("koro") ? "koro"
+      : area === "worldmap" || area === "arena" ? "road"
+      : area === "xalkorr" ? "xalkorr" : "overworld";
     else if (s === "title" || s === "difficulty" || s === "name" || s === "saveselect") track = "title";
     else track = null;
     this.audio.playMusic(track);

@@ -25,10 +25,10 @@
       <li>Gear: Knight Sword + Plate Armor · 999,999 gold</li>
     </ul>
     <p>Now open the game and choose <b>Continue</b> → pick the <code>★ SUPER SAVE</code> entry.</p>
-    <a class="btn" href="index.html">Open the game →</a>
+    <a class="btn" href="../index.html">Open the game →</a>
   </div>
-  <!-- pull in the exact level formula so the save always passes the integrity check -->
-  <script src="src/config.js"></script>
+  <!-- pull in the shared config (level formula, enemy tables) -->
+  <script src="../src/config.js"></script>
   <script>
     const LV = 100;
     const base = { maxhp: 30 + 6*(LV-1), maxmp: 8 + 2*(LV-1), atk: 9 + 2*(LV-1), def: 5 + 1*(LV-1) };

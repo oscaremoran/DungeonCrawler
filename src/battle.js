@@ -253,6 +253,7 @@ Object.assign(Game.prototype, {
     }
     if (result === "win" && tgt) {
       tgt.alive = false;                              // slain
+      this.applyEnemyFootprints();                    // e.g. the troll's bulk no longer blocks the lair
       if (tgt.type === "mercenary" && !this.mercDefeated) {
         this.mercDefeated = true;
         this.addQuest("reach_xalkorr");               // the road north is finally open
@@ -363,6 +364,8 @@ Object.assign(Game.prototype, {
       b.phase = "submenu"; b.sub = { type: "skill", sel: 0, list: eq };
     }
     else if (cmd === "Run") {
+      // the inn ambush is a story fight: fleeing it would leave the north gate shut for good
+      if (b.target && b.target.scripted) { this.battleMsg("There's no escape — they've blocked the door!"); return; }
       if (!ally) b.heroAttackStreak = 0;
       if (Math.random() < 0.6) { this.battleMsg("Got away safely!"); b.phase = "flee"; b.timer = 900; }
       else { this.battleMsg("Couldn't escape!"); b.phase = "enemy_pre"; b.timer = 750; }
