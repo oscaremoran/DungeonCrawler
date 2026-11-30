@@ -38,11 +38,11 @@ Object.assign(Game.prototype, {
 
   /* draw one decoration / the player, anchored at the tile's base */
   drawSprite(img, worldX, baseY, wTiles, flip, smooth) {
-    const w = wTiles * TILE;
-    const h = w * (img.height / img.width);
+    const w = Math.round(wTiles * TILE);
+    const h = Math.round(w * (img.height / img.width));
     const ctx = this.ctx;
-    const sx = worldX - w / 2 - this.cam.x;
-    const sy = baseY - h - this.cam.y;
+    const sx = Math.round(worldX - w / 2 - this.cam.x);   // whole pixels: no shimmer while scrolling
+    const sy = Math.round(baseY - h - this.cam.y);
     if (flip || smooth) {                       // smooth: bilinear scale for low-res art (skeletons)
       ctx.save();
       if (smooth) ctx.imageSmoothingEnabled = true;
@@ -64,7 +64,8 @@ Object.assign(Game.prototype, {
     else if (this.encounter && this.encounter.phase === "whirl") this.renderWhirl();
     else this.renderOverworld();
 
-    if (this.notifs && this.notifs.length) this.drawNotifs();
+    // toasts only while playing (never over the title, menus-before-play or game over)
+    if (this.notifs && this.notifs.length && (this.state === "overworld" || this.state === "battle")) this.drawNotifs();
     if (this.flash) this.drawFlash();
 
     // global fade overlay (load-in / transitions)
@@ -213,9 +214,11 @@ Object.assign(Game.prototype, {
 
     // camera centered on player, clamped to the map
     const viewW = this.cv.width, viewH = this.cv.height;
+    // whole pixels only: a camera between pixels makes nearest-neighbour art
+    // shimmer as it scrolls (worst where sprites overlap, like Koro's cliffs)
     this.cam = {
-      x: Math.max(0, Math.min(MAP_W * TILE - viewW, p.x - viewW / 2)),
-      y: Math.max(0, Math.min(MAP_H * TILE - viewH, p.y - viewH / 2)),
+      x: Math.round(Math.max(0, Math.min(MAP_W * TILE - viewW, p.x - viewW / 2))),
+      y: Math.round(Math.max(0, Math.min(MAP_H * TILE - viewH, p.y - viewH / 2))),
     };
     const cam = this.cam;
 
@@ -259,7 +262,10 @@ Object.assign(Game.prototype, {
     };
     const renderables = [];
     for (const o of this.world.objects) {
-      if (o.tx < x0 - 2 || o.tx > x1 + 1 || o.ty < y0 - 3 || o.ty > y1 + 1) continue;  // cull off-screen
+      // cull off-screen, judged by the anchor tile, so the margins must cover the
+      // biggest sprites: houses reach ~3.5 tiles right of their anchor, and tall
+      // props are drawn upward from a base that can sit below the view
+      if (o.tx < x0 - 5 || o.tx > x1 + 2 || o.ty < y0 - 3 || o.ty > y1 + 5) continue;
       const k = KINDS[o.kind];
       const worldX = o.tx * TILE + (k.blockW || 1) * TILE / 2;
       const baseY = (o.ty + (k.blockH || 1)) * TILE;        // bottom of footprint
@@ -502,7 +508,7 @@ Object.assign(Game.prototype, {
   drawMinimap() {
     const ctx = this.ctx, H = this.cv.height, p = this.player, w = this.world;
     const cell = 4, mapW = MAP_W * cell, mapH = MAP_H * cell, pad = 8;
-    const boxX = 14, boxY = H - mapH - pad * 2 - 14;
+    const boxX = this.cv.width - mapW - pad * 2 - 14, boxY = 14;   // top-right corner
     this.drawWindow(boxX, boxY, mapW + pad * 2, mapH + pad * 2);
     const mx = boxX + pad, my = boxY + pad;
 
@@ -556,8 +562,11 @@ Object.assign(Game.prototype, {
   /* stacked toast notifications (quest updates etc.), top-right, newest on top */
   drawNotifs() {
     const W = this.cv.width, ctx = this.ctx;
-    const nw = 360, x = W - nw - 24, rh = 50, gap = 10;
-    let y = 96;                                        // sits below the world HUD
+    // top-centre: clear of the HUD (top-left) and the minimap (top-right);
+    // in battle, just under the message bar (and the boss banner, if any)
+    const nw = 400, x = (W - nw) / 2, rh = 50, gap = 10;
+    const boss = this.state === "battle" && this.battle && this.battle.cfg.boss;
+    let y = this.state === "battle" ? (boss ? 184 : 92) : 14;
     for (const n of this.notifs) {
       const fadeIn = Math.min(1, (n.max - n.t) / 200);   // ease in just after spawn
       const fadeOut = Math.min(1, n.t / 320);            // ease out before expiry
@@ -606,8 +615,9 @@ Object.assign(Game.prototype, {
     g.addColorStop(0, o.hidden ? "#20203a" : "#252a44");
     g.addColorStop(1, o.hidden ? "#15152a" : "#161a30");
     ctx.fillStyle = g;
-    ctx.strokeStyle = tint; ctx.lineWidth = o.sel ? 3.5 : 2;
+    ctx.strokeStyle = tint; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.roundRect(x, y, w, h, 9); ctx.fill(); ctx.stroke();
+    if (o.sel) this.drawSelectRing(x, y, w, h, 9);
 
     if (o.hidden) {
       this.text("?", x + w / 2, y + h / 2 + 14, { size: 44, bold: true, align: "center", color: "#5a5680" });
@@ -631,6 +641,19 @@ Object.assign(Game.prototype, {
     this.text(cfg.name, x + w / 2, ay + ah + 22, { size: 16, bold: true, align: "center", color: "#fff3c8" });
     if (o.count) this.text("×" + o.count, x + w - 12, y + h - 12, { size: 13, bold: true, align: "right", color: "#9cf0a0" });
     ctx.restore();
+  },
+
+  /* the selection highlight for grid screens (Bestiary, Achievements): a thick,
+     glowing, gently pulsing gold frame plus a faint gold wash over the cell */
+  drawSelectRing(x, y, w, h, r) {
+    const ctx = this.ctx, pulse = 0.75 + 0.25 * Math.sin(this.t / 160);
+    ctx.save();
+    ctx.shadowColor = "rgba(255,210,90,0.9)"; ctx.shadowBlur = 14 * pulse;
+    ctx.strokeStyle = `rgba(255,214,90,${pulse})`; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.roundRect(x - 4, y - 4, w + 8, h + 8, r + 3); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = "rgba(255,214,90,0.10)";
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
   },
 
   /* ----------------------------- bestiary ------------------------------- */
@@ -900,9 +923,10 @@ Object.assign(Game.prototype, {
       g.addColorStop(0, have ? "#2c3252" : "#1c1c30");
       g.addColorStop(1, have ? "#1a1f38" : "#141426");
       ctx.fillStyle = g;
-      ctx.strokeStyle = sel ? "#ffe9a0" : (have ? "#ffd479" : "rgba(120,128,165,0.45)");
-      ctx.lineWidth = sel ? 3 : 1.6;
+      ctx.strokeStyle = have ? "#ffd479" : "rgba(120,128,165,0.45)";
+      ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.roundRect(tx, ty, tileW, tileH, 9); ctx.fill(); ctx.stroke();
+      if (sel) this.drawSelectRing(tx, ty, tileW, tileH, 9);
       // badge medallion (left): earned -> icon on a gold disc; locked -> padlock
       const bcx = tx + 32, bcy = ty + tileH / 2;
       ctx.beginPath(); ctx.arc(bcx, bcy, 21, 0, 7);
@@ -1079,25 +1103,16 @@ Object.assign(Game.prototype, {
     if (!this.ui) return;
     if (this.ui.screen === "equip") return this.onEquipMouse(type, mx, my);
     if (this.ui.screen !== "skills") return;
+    // click a skill to equip / remove it; click a filled slot to clear it.
+    // hovering moves the keyboard cursor so the two inputs never disagree.
+    if (type === "up") return;
     const ui = this.ui, c = this.activeChar(), L = this.skillLayout();
     const hit = r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
     this.fitSkillSlots(c);
-    if (type === "down") {
-      L.rows.forEach((r, i) => { if (hit(r)) ui.sel = i; });   // clicking also moves the keyboard cursor
-      for (const r of L.rows) if (hit(r) && this.skillKnown(r.skill.id)) { ui.drag = { id: r.skill.id, from: "list", mx, my }; return; }
-      for (const s of L.slots) if (hit(s) && c.skills[s.i]) { ui.drag = { id: c.skills[s.i], from: "slot", slot: s.i, mx, my }; return; }
-    } else if (type === "move" && ui.drag) {
-      ui.drag.mx = mx; ui.drag.my = my; ui.hover = -1;
-      for (const s of L.slots) if (hit(s)) ui.hover = s.i;
-    } else if (type === "up" && ui.drag) {
-      let drop = -1; for (const s of L.slots) if (hit(s)) drop = s.i;
-      const id = ui.drag.id;
-      if (drop >= 0) {
-        if (ui.drag.from === "slot") { const t = c.skills[drop]; c.skills[drop] = id; c.skills[ui.drag.slot] = t; }
-        else { const ex = c.skills.indexOf(id); if (ex >= 0) c.skills[ex] = null; c.skills[drop] = id; }
-      } else if (ui.drag.from === "slot") c.skills[ui.drag.slot] = null;   // dragged out = unequip
-      ui.drag = null; ui.hover = -1;
-    }
+    const row = L.rows.findIndex(hit), slot = L.slots.find(hit);
+    if (type === "move") { if (row >= 0) ui.sel = row; ui.hover = slot && c.skills[slot.i] ? slot.i : -1; return; }
+    if (row >= 0) { ui.sel = row; this.toggleSkill(c, L.rows[row].skill.id); }
+    else if (slot && c.skills[slot.i]) { c.skills[slot.i] = null; this.audio.play("cancel"); }
   },
   drawSkillsScreen() {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx, p = this.player, ui = this.ui, art = this.art;
@@ -1108,15 +1123,14 @@ Object.assign(Game.prototype, {
     this.text("SKILLS", L.x + 28, L.y + 44, { size: 24, bold: true, color: "#ffe9a0" });
     this.text("SKILL SLOTS:  " + L.n, L.x + L.w - 28, L.y + 44, { size: 19, align: "right", color: "#9fd8ff" });
     this.drawCharTabs(L.x + 28, L.y + 78);
-    this.text("ENTER equips / removes the selected skill  ·  or drag with the mouse", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
+    this.text("Click a skill (or press ENTER) to equip or remove it  ·  click a slot to clear it", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
 
     // skill list
-    L.rows.forEach((r, i) => { if (i === ui.sel && !ui.drag) this.cursor(r.x - 22, r.y + r.h / 2); });
+    L.rows.forEach((r, i) => { if (i === ui.sel) this.cursor(r.x - 22, r.y + r.h / 2); });
     for (const r of L.rows) {
       const s = r.skill, owned = p.boughtSkills.includes(s.id);
       const locked = !owned && (s.shop || p.lv < s.unlock), equipped = c.skills.includes(s.id);
       const source = s.shop ? "Skill Shop" : "Lv " + s.unlock;   // how this skill is obtained
-      ctx.globalAlpha = ui.drag && ui.drag.id === s.id && ui.drag.from === "list" ? 0.35 : 1;
       if (locked) {
         // locked rows are fully blacked out with a lock glyph; only the right-side
         // tag stays legible — orange "SHOP" for shop skills, red level req for level skills
@@ -1139,21 +1153,16 @@ Object.assign(Game.prototype, {
     this.text("EQUIPPED", L.slotX, L.slotY - 14, { size: 15, color: "#9fb0e8" });
     if (L.n === 0) this.text("Reach Level 3 to unlock a slot.", L.slotX, L.slotY + 30, { size: 15, color: "#cfd6ff" });
     for (const s of L.slots) {
-      ctx.fillStyle = ui.hover === s.i && ui.drag ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
+      ctx.fillStyle = ui.hover === s.i ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
       ctx.strokeStyle = "rgba(220,228,255,0.7)"; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill(); ctx.stroke();
       const id = c.skills[s.i];
-      if (id && !(ui.drag && ui.drag.from === "slot" && ui.drag.slot === s.i)) {
+      if (id) {
         const sk = SKILL_BY_ID[id];
         ctx.drawImage(art[sk.icon], s.x + (s.w - 52) / 2, s.y + 6, 52, 52);
       }
     }
 
-    // dragged icon follows the cursor
-    if (ui.drag) {
-      const sk = SKILL_BY_ID[ui.drag.id];
-      ctx.globalAlpha = 0.9; ctx.drawImage(art[sk.icon], ui.drag.mx - 28, ui.drag.my - 28, 56, 56); ctx.globalAlpha = 1;
-    }
     const tab = this.player.party.some(m => m.id === "ally") ? "← →  switch character  ·  " : "";
     this.text("↑ ↓  select  ·  ENTER  equip / remove  ·  " + tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
   },
@@ -1201,21 +1210,14 @@ Object.assign(Game.prototype, {
     return { x, y, w, h, rows, slots, listX, listY, slotX, slotY, start, visible, total: owned.length };
   },
   onEquipMouse(type, mx, my) {
+    // click gear to wear / remove it; click a worn slot to take it off
+    if (type === "up") return;
     const ui = this.ui, c = this.activeChar(), L = this.equipLayout();
     const hit = r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
-    if (type === "down") {
-      for (const r of L.rows) if (hit(r)) { ui.sel = r.idx; ui.drag = { id: r.id, from: "list", mx, my }; return; }
-      for (const s of L.slots) { const id = c.equip[s.slot]; if (id && hit(s)) { ui.drag = { id, from: "slot", slot: s.slot, mx, my }; return; } }
-    } else if (type === "move" && ui.drag) {
-      ui.drag.mx = mx; ui.drag.my = my; ui.hover = null;
-      for (const s of L.slots) if (hit(s)) ui.hover = s.slot;
-    } else if (type === "up" && ui.drag) {
-      let drop = null; for (const s of L.slots) if (hit(s)) drop = s.slot;
-      const item = EQUIP_BY_ID[ui.drag.id];
-      if (drop && item.slot === drop) this.wearGear(c, ui.drag.id);
-      else if (drop === null && ui.drag.from === "slot") c.equip[ui.drag.slot] = null;  // dragged out = remove
-      ui.drag = null; ui.hover = null;
-    }
+    const row = L.rows.find(hit), slot = L.slots.find(hit);
+    if (type === "move") { if (row) ui.sel = row.idx; ui.hover = slot && c.equip[slot.slot] ? slot.slot : null; return; }
+    if (row) { ui.sel = row.idx; this.toggleGear(c, row.id); }
+    else if (slot && c.equip[slot.slot]) { c.equip[slot.slot] = null; this.audio.play("cancel"); }
   },
   drawEquipIcon(x, y, s, item) {                       // procedural gear icon
     const ctx = this.ctx, cx = x + s / 2, cy = y + s / 2;
@@ -1256,15 +1258,14 @@ Object.assign(Game.prototype, {
     this.text("ATK " + this.atkTotalFor(c) + "    DEF " + this.defTotalFor(c),
       L.x + L.w - 28, L.y + 44, { size: 19, align: "right", color: "#9fd8ff" });
     this.drawCharTabs(L.x + 28, L.y + 78);
-    this.text("ENTER wears / removes the selected gear  ·  or drag with the mouse", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
+    this.text("Click gear (or press ENTER) to wear or remove it  ·  click a slot to take it off", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
 
     // owned gear list
     const other = ui.target === "ally" ? p : (p.party.find(m => m.id === "ally") || null);
     for (const r of L.rows) {
-      if (r.idx === ui.sel && !ui.drag) this.cursor(r.x - 22, r.y + r.h / 2);
+      if (r.idx === ui.sel) this.cursor(r.x - 22, r.y + r.h / 2);
       const it = r.item, worn = c.equip[it.slot] === it.id;
       const wornByOther = other && other.equip[it.slot] === it.id;
-      ctx.globalAlpha = (ui.drag && ui.drag.id === it.id && ui.drag.from === "list") ? 0.35 : 1;
       ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 6); ctx.fill();
       this.drawEquipIcon(r.x + 6, r.y + 5, 44, it);
       this.text(it.name, r.x + 62, r.y + 24, { size: 18, bold: true, color: "#eef1ff" });
@@ -1282,13 +1283,12 @@ Object.assign(Game.prototype, {
     // slots
     this.text("WORN", L.slotX, L.slotY - 16, { size: 15, color: "#9fb0e8" });
     for (const s of L.slots) {
-      const hover = ui.hover === s.slot && ui.drag && EQUIP_BY_ID[ui.drag.id].slot === s.slot;
-      ctx.fillStyle = hover ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
+      ctx.fillStyle = ui.hover === s.slot ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
       ctx.strokeStyle = "rgba(220,228,255,0.7)"; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill(); ctx.stroke();
       this.text(EQUIP_SLOTLABEL[s.slot], s.x + s.w + 18, s.y + 26, { size: 16, bold: true, color: "#dfe4ff" });
       const id = c.equip[s.slot];
-      if (id && !(ui.drag && ui.drag.from === "slot" && ui.drag.slot === s.slot)) {
+      if (id) {
         this.drawEquipIcon(s.x + (s.w - 56) / 2, s.y + (s.h - 56) / 2, 56, EQUIP_BY_ID[id]);
         this.text(EQUIP_BY_ID[id].name, s.x + s.w + 18, s.y + 50, { size: 14, color: "#9cf0a0" });
       } else {
@@ -1296,7 +1296,6 @@ Object.assign(Game.prototype, {
       }
     }
 
-    if (ui.drag) this.drawEquipIcon(ui.drag.mx - 28, ui.drag.my - 28, 56, EQUIP_BY_ID[ui.drag.id]);
     const tab = this.player.party.some(m => m.id === "ally") ? "← →  switch character  ·  " : "";
     this.text("↑ ↓  select  ·  ENTER  wear / remove  ·  " + tab + "ESC  back", W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
   },
@@ -1621,9 +1620,9 @@ Object.assign(Game.prototype, {
       this.text(r[1], px + pw - 28, ry, { size: 16, color: "#ffe9a0", align: "right", bold: true });
     });
 
-    // buttons: CONTINUE / HOME (Continue greyed on hardcore)
+    // buttons: CONTINUE / HOME (Continue greyed on hardcore, or with no save from this run)
     const btns = [
-      { id: "continue", label: "CONTINUE", disabled: hardcore },
+      { id: "continue", label: "CONTINUE", disabled: !g.canContinue },
       { id: "home",     label: "HOME",     disabled: false },
     ];
     const bw = 200, bh = 50, gap = 32, by0 = py + ph + 20;
@@ -1648,6 +1647,9 @@ Object.assign(Game.prototype, {
 
     if (hardcore) {
       this.text("Hardcore — your save has been consumed.",
+        W / 2, by0 + bh + 26, { align: "center", size: 13, color: "#d9a89a" });
+    } else if (!g.canContinue) {
+      this.text("No save yet this run — save from the menu (ESC → Save) to continue after a defeat.",
         W / 2, by0 + bh + 26, { align: "center", size: 13, color: "#d9a89a" });
     } else {
       this.text("◀ ▶  select  ·  ENTER  confirm",

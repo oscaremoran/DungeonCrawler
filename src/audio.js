@@ -153,7 +153,9 @@ class GameAudio {
   // note, a sustained chord pad, and drum hits. Voices use parallel arrays the
   // length of `lead`; `chords` entries are midi arrays (held a few steps) and
   // `drums` is a string per step using k(ick) s(nare) h(at) c(rash) — '.' is a rest.
-  // Optional `leadB` (same length as `lead`) is a second melody for the B passes.
+  // Optional `leadB` (same length as `lead`) is a second melody for the B passes,
+  // with optional `bassB` / `chordsB` to change the harmony under it. In a lead
+  // array, "-" holds the previous note for another step.
   //
   // To keep loops from sounding identical, the scheduler plays each track in an
   // 8-pass form (see MUSIC_FORM): plain passes, varied passes (the lead gets
@@ -190,21 +192,33 @@ class GameAudio {
         drums: "h...k...h...s...",
         drumVol: 0.45,
       },
-      // battle: aggressive FFVII-boss energy — fast sawtooth lead with chromatic
-      // tension over a relentless octave-pumping bass and a busy double-kick beat
-      battle: {
-        stepDur: 0.11, type: "sawtooth", bassType: "sawtooth", vol: 0.12, bvol: 0.14,
-        lead: [69, 72, 71, 69, 68, 69, 72, 76, 75, 72, 71, 69, 68, 69, 67, 69,
-               76, 75, 76, 79, 76, 75, 76, 72, 71, 72, 71, 68, 69, 67, 65, 69],
-        leadB: [81, 79, 76, 72, 77, 76, 72, 69, 74, 71, 67, 71, 68, 71, 74, 76,
-                76, 77, 76, 72, 72, 69, 65, 69, 71, 74, 79, 74, 80, 76, 71, 68],
-        bass: [45, 57, 45, 57, 45, 57, 45, 57, 43, 55, 44, 56, 45, 57, 45, 57],
-        chords: [[45, 48, 52], null, null, null, [41, 45, 48], null, null, null,
-                 [43, 47, 50], null, null, null, [40, 44, 47], null, null, null],
-        chordLen: 4, padVol: 0.04,
-        drums: "kkhskhhskkhskshskkhskhhskshsksss",
-        drumVol: 1.0,
-      },
+      // battle: a driving A-minor battle theme. Square-wave lead in 4-bar
+      // phrases with held notes and 3+3+2 syncopation, a pumping eighth-note
+      // bass, a steady rock beat; the B section lifts to Dm–Am–Bb–E.
+      battle: (() => {
+        const _ = "-";
+        // root, root, octave, root, root, root, octave, fifth — staccato eighths
+        const pump = r => [r, null, r, null, r + 12, null, r, null, r, null, r, null, r + 12, null, r + 7, null];
+        const bar = (c, len = 16) => [c, ...Array(len - 1).fill(null)];
+        return {
+          stepDur: 0.12, type: "square", bassType: "square", vol: 0.075, bvol: 0.09,
+          lead: [69, _, _, 72, _, _, 76, _, 74, _, 72, _, 71, _, 72, _,       // Am
+                 77, _, _, _, 76, _, 72, _, 69, _, _, 72, _, _, 74, _,       // F
+                 74, _, _, 71, _, _, 67, _, 71, _, 74, _, 79, _, _, _,       // G
+                 80, _, _, _, 76, _, 74, _, 71, _, _, _, 68, _, 71, _],      // E
+          leadB: [74, _, 77, _, 81, _, _, _, 79, _, 77, _, 76, _, 77, _,     // Dm
+                  76, _, _, _, 72, _, 69, _, 72, _, 76, _, 81, _, _, _,      // Am
+                  82, _, _, 81, _, _, 77, _, 74, _, 77, _, 82, _, 81, _,     // Bb
+                  80, _, _, _, _, _, 76, _, 71, _, 74, _, 76, _, 80, _],     // E
+          bass:  [...pump(45), ...pump(41), ...pump(43), ...pump(40)],
+          bassB: [...pump(38), ...pump(45), ...pump(46), ...pump(40)],
+          chords:  [...bar([57, 60, 64]), ...bar([53, 57, 60]), ...bar([55, 59, 62]), ...bar([52, 56, 59])],
+          chordsB: [...bar([50, 53, 57]), ...bar([57, 60, 64]), ...bar([50, 53, 58]), ...bar([52, 56, 59])],
+          chordLen: 16, padVol: 0.035,
+          drums: "k.hhs.hhk.khs.hh",
+          drumVol: 0.85,
+        };
+      })(),
       // troll boss: FFVII-boss energy — very fast, an angular E-minor sawtooth
       // riff with chromatic tension over the signature fast descending-chromatic
       // bass ostinato and a relentless 16th-note kick/hat groove
@@ -326,18 +340,25 @@ class GameAudio {
       const i = this._step % len, t = this._nextTime;
       const part = MUSIC_FORM[Math.floor(this._step / len) % MUSIC_FORM.length];
       const varied = part === "V" || part === "BV" || part === "F" || (part === "B" && !tr.leadB);
-      let ld = (part === "B" || part === "BV") && tr.leadB ? tr.leadB[i] : tr.lead[i];
-      let bs = tr.bass[i % tr.bass.length];
-      if (varied) { ld = this._varyLead(tr, ld, i); bs = this._varyBass(bs, i); }
-      if (ld != null) {
-        if (tr.guitar) for (const iv of [0, 7, 12]) this._guitar(this.midi(ld + iv), t, tr.stepDur * 0.92, tr.vol, 0.25);
-        else this._musicNote(tr.type, this.midi(ld), t, tr.stepDur * 0.9, tr.vol, { detune: 7, send: 0.5 });
+      const inB = part === "B" || part === "BV";
+      const src = inB && tr.leadB ? tr.leadB : tr.lead;
+      const bassArr = inB && tr.bassB ? tr.bassB : tr.bass;
+      const chordArr = inB && tr.chordsB ? tr.chordsB : tr.chords;
+      let ld = src[i];
+      let bs = bassArr[i % bassArr.length];
+      if (varied) { ld = this._varyLead(src, ld, i); bs = this._varyBass(bs, i); }
+      if (typeof ld === "number") {
+        let hold = 0;                                     // "-" steps after a note sustain it
+        while (i + hold + 1 < len && src[i + hold + 1] === "-") hold++;
+        const dur = tr.stepDur * (1 + hold);
+        if (tr.guitar) for (const iv of [0, 7, 12]) this._guitar(this.midi(ld + iv), t, dur * 0.92, tr.vol, 0.25);
+        else this._musicNote(tr.type, this.midi(ld), t, dur * 0.9, tr.vol, { detune: 7, send: 0.5 });
       }
       if (bs != null) {
         if (tr.guitar) this._guitar(this.midi(bs - 12), t, tr.stepDur * 0.85, tr.bvol, 0);
         else this._musicNote(tr.bassType, this.midi(bs - 12), t, tr.stepDur * 0.95, tr.bvol);
       }
-      const ch = tr.chords && tr.chords[i % tr.chords.length];
+      const ch = chordArr && chordArr[i % chordArr.length];
       if (ch) {
         const dur = tr.stepDur * (tr.chordLen || 4) * 0.95;
         for (const m of ch) this._pad(this.midi(m), t, dur, tr.padVol || 0.05);
@@ -359,11 +380,12 @@ class GameAudio {
     this._timer = setTimeout(() => this._schedule(), 25);
   }
   /* a varied pass of the lead: downbeats stay put so the tune stays recognisable;
-     other notes sometimes take a breath, step to a neighbouring pitch from the
-     tune's own note set (so it stays in key), or leap up an octave. */
-  _varyLead(tr, m, i) {
-    if (m == null) return null;
-    const pool = tr._pool || (tr._pool = [...new Set([...tr.lead, ...(tr.leadB || [])].filter(n => n != null))].sort((a, b) => a - b));
+     other notes sometimes take a breath, step to a neighbouring pitch taken from
+     the same bar of the melody (so it fits the chord underneath), or leap up an octave. */
+  _varyLead(src, m, i) {
+    if (typeof m !== "number") return m;               // rests and "-" holds pass through
+    const b0 = i - (i % 16);
+    const pool = [...new Set(src.slice(b0, b0 + 16).filter(n => typeof n === "number"))].sort((a, b) => a - b);
     const r = Math.random();
     if (i % 4 === 0) return r < 0.15 ? m + 12 : m;
     if (r < 0.12) return null;

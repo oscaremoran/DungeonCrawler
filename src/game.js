@@ -35,7 +35,7 @@ class Game {
     // another tab changed the saves: re-read them next time
     addEventListener("storage", e => { if (!e.key || e.key === SAVE_KEY) this._saves = null; });
 
-    // mouse (used for skill drag & drop)
+    // mouse (click-to-equip on Skills/Equip, yes/no prompt buttons)
     const toCanvas = e => {
       const r = this.cv.getBoundingClientRect();
       return [(e.clientX - r.left) * (this.cv.width / r.width), (e.clientY - r.top) * (this.cv.height / r.height)];
@@ -210,14 +210,14 @@ class Game {
       if (this.encounter) return;                 // locked during roar/whirl
       if (this.sleeping) return;                  // locked during the inn blackout
       if (this.naming) { this.namingKey(key); return; }  // mid-game name-entry box
-      if (this.shop) { this.shopKey(key); return; }  // browsing a storefront
-      if (this.cardshop) { this.cardShopKey(key); return; }  // buying monster card packs
-      if (this.prompt) {                           // yes/no confirmation
+      if (this.prompt) {                           // yes/no confirmation (can sit over a shop)
         if (key === "arrowleft" || key === "a" || key === "arrowright" || key === "d") this.prompt.sel ^= 1;
         else if (key === "escape") this.prompt = null;
         else if (key === "enter" || key === " ") this.resolvePrompt(this.prompt.sel === 0);
         return;
       }
+      if (this.shop) { this.shopKey(key); return; }  // browsing a storefront
+      if (this.cardshop) { this.cardShopKey(key); return; }  // buying monster card packs
       if (this.dialogue) {                         // advance / close dialogue
         if (key === "enter" || key === " " || key === "escape") this.advanceDialogue();
         return;
@@ -236,7 +236,12 @@ class Game {
   /* menu navigation */
   menuKey(key) {
     const ui = this.ui;
-    const back = () => { ui.screen === "main" ? (this.ui = null) : (this.ui = { screen: "main", sel: 0 }); };
+    // backing out of a sub-screen puts the cursor back on the entry it came from
+    const SCREEN_ENTRY = { skills: "Skills", equip: "Equip", status: "Status", bestiary: "Bestiary", achievements: "Achievements", quests: "Quests" };
+    const back = () => {
+      if (ui.screen === "main") { this.ui = null; return; }
+      this.ui = { screen: "main", sel: Math.max(0, MAIN_MENU.indexOf(SCREEN_ENTRY[ui.screen])) };
+    };
     if (key === "escape") return back();
     // Switch the active character with ← / → on the Skills/Equip screens (if an ally is recruited).
     const switchKey = (ui.screen === "skills" || ui.screen === "equip")
@@ -244,7 +249,7 @@ class Game {
     if (switchKey) {
       if (this.player.party.some(m => m.id === "ally")) {
         ui.target = ui.target === "ally" ? "hero" : "ally";
-        ui.drag = null; ui.hover = ui.screen === "skills" ? -1 : null;
+        ui.hover = ui.screen === "skills" ? -1 : null;
       }
       return;
     }
@@ -256,8 +261,8 @@ class Game {
       else if (key === "enter" || key === " ") {
         const pick = MAIN_MENU[ui.sel];
         if (pick === "Status") this.ui = { screen: "status", sel: 0 };
-        else if (pick === "Skills") this.ui = { screen: "skills", sel: 0, drag: null, hover: -1, target: "hero" };
-        else if (pick === "Equip") this.ui = { screen: "equip", sel: 0, drag: null, hover: null, target: "hero" };
+        else if (pick === "Skills") this.ui = { screen: "skills", sel: 0, hover: -1, target: "hero" };
+        else if (pick === "Equip") this.ui = { screen: "equip", sel: 0, hover: null, target: "hero" };
         else if (pick === "Bestiary") this.ui = { screen: "bestiary", sel: 0 };
         else if (pick === "Achievements") this.ui = { screen: "achievements", sel: 0 };
         else if (pick === "Quests") this.ui = { screen: "quests", sel: 0 };
@@ -488,7 +493,7 @@ class Game {
     const p = this.player;
     const full = p.hp >= p.maxhp && p.mp >= p.maxmp
       && p.party.every(m => (m.hp ?? m.maxhp) >= m.maxhp);
-    if (full) { this.flash = { text: "You're hale already — no need to rest.", t: 1700 }; return; }
+    if (full) { this.flash = { text: "You're healthy already — no need to rest.", t: 1700 }; return; }
     this.prompt = { sel: 0, text: "Rest at the inn for 250 gold?",
       onYes: () => this.restAtInn(), onNo: () => {} };
   }
@@ -571,6 +576,8 @@ class Game {
    * Idempotent and cheap, so it's safe to call each tick. */
   checkAchievements() {
     if (!this.player || !this.stats) return;
+    // only while actually playing: never on the title, difficulty, name, save or game-over screens
+    if (this.state !== "overworld" && this.state !== "battle") return;
     for (const a of ACHIEVEMENTS) {
       if (!this.ach[a.id] && a.test(this)) this.unlockAch(a.id);
     }
@@ -736,12 +743,19 @@ class Game {
     if (key === "escape" || key === "m") { this.shop = null; return; }
     if (key === "arrowup" || key === "w") this.shop.sel = (this.shop.sel + n - 1) % n;
     else if (key === "arrowdown" || key === "s") this.shop.sel = (this.shop.sel + 1) % n;
-    else if (key === "enter" || key === " ") this.buyWare(shop.wares[this.shop.sel]);
+    else if (key === "enter" || key === " ") this.confirmBuy(shop.wares[this.shop.sel]);
   }
   ownsWare(w) {
     const p = this.player;
     return w.type === "skill" ? (p.boughtSkills.includes(w.id) || p.skills.includes(w.id))
                               : p.equipOwned.includes(w.id);
+  }
+  /* ask before spending: refusals (owned / too poor) answer straight away */
+  confirmBuy(w) {
+    if (this.ownsWare(w)) { this.flash = { text: "You already have that.", t: 1200 }; this.audio.play("cancel"); return; }
+    if (this.player.gold < w.price) { this.flash = { text: "Not enough gold.", t: 1200 }; this.audio.play("cancel"); return; }
+    const name = w.type === "skill" ? SKILL_BY_ID[w.id].name : EQUIP_BY_ID[w.id].name;
+    this.prompt = { sel: 0, text: "Buy " + name + " for " + w.price + " gold?", onYes: () => this.buyWare(w), onNo: () => {} };
   }
   buyWare(w) {
     const p = this.player;
@@ -771,7 +785,11 @@ class Game {
     if (key === "escape" || key === "m") { this.cardshop = null; return; }
     if (key === "arrowup" || key === "w") { cs.sel = (cs.sel + n - 1) % n; this.audio.play("move"); }
     else if (key === "arrowdown" || key === "s") { cs.sel = (cs.sel + 1) % n; this.audio.play("move"); }
-    else if (key === "enter" || key === " ") this.buyCardPack(CARD_PACKS[cs.sel]);
+    else if (key === "enter" || key === " ") {
+      const pack = CARD_PACKS[cs.sel];
+      if (this.player.gold < pack.price) { this.flash = { text: "Not enough gold.", t: 1200 }; this.audio.play("cancel"); return; }
+      this.prompt = { sel: 0, text: "Buy a " + pack.name + " for " + pack.price + " gold?", onYes: () => this.buyCardPack(pack), onNo: () => {} };
+    }
   }
   /* roll `pack.count` monster types, weighted by each foe's card rarity */
   rollCards(pack) {
@@ -840,18 +858,20 @@ class Game {
     if (hardcore && this.runId) {                // permadeath: wipe this run's saves
       this.writeSaves(this.listSaves().filter(s => s.runId !== this.runId));
     }
-    this.gameover = { sel: hardcore ? 1 : 0 };   // hardcore can only pick Home
+    // Continue needs a save from THIS run; without one, only Home is offered (and the screen says why)
+    const canContinue = !hardcore && this.listSaves().some(s => s.runId === this.runId);
+    this.gameover = { sel: canContinue ? 0 : 1, canContinue };
+    this.notifs = [];                            // no leftover toasts on the death screen
     this.state = "gameover"; this.fade = 0;
     this.battle = null; this.encounter = null;
   }
 
   gameoverKey(key) {
     const g = this.gameover; if (!g) return;
-    const hardcore = this.difficulty === "hardcore";
     if (key === "arrowleft" || key === "a" || key === "arrowright" || key === "d") {
-      if (!hardcore) g.sel ^= 1;                 // toggle Continue / Home
+      if (g.canContinue) g.sel ^= 1;             // toggle Continue / Home
     } else if (key === "enter" || key === " ") {
-      const pickHome = hardcore || g.sel === 1;
+      const pickHome = !g.canContinue || g.sel === 1;
       this.gameover = null;
       if (pickHome) {
         this.titleSel = 0;
@@ -977,6 +997,13 @@ class Game {
     if (data.stats) this.stats = { ...freshRunStats(), ...data.stats, skillUses: { ...(data.stats.skillUses || {}) }, byType: { ...(data.stats.byType || {}) }, visited: { ...(data.stats.visited || {}) } };
     else this.resetRunStats();
     this.ach = { ...(data.ach || {}) };               // this run's earned achievements
+    // older builds handed out Geared Up (for the starting gear) and Skill Master
+    // (just for opening the Skills screen) unfairly; take them back unless this
+    // save really qualifies (they re-earn as soon as it does)
+    for (const id of ["geared_up", "spellsword"]) {
+      const a = ACHIEVEMENTS.find(x => x.id === id);
+      if (this.ach[id] && !a.test(this)) delete this.ach[id];
+    }
     this.runId = data.runId || ("r_load_" + Date.now());
     this.area = this.areas[data.area] ? data.area : "forest";
     this.world = this.areas[this.area];
@@ -1098,6 +1125,9 @@ class Game {
       // resolve axes independently so we slide along walls
       if (!this.blockedAt(nx, p.y)) p.x = nx;
       if (!this.blockedAt(p.x, ny)) p.y = ny;
+      // a living boss holds its ground: no slipping past it to the exit behind
+      const boss = this.enemies.find(e => e.alive && ENEMY_TYPES[e.type].boss);
+      if (boss && p.x > boss.x - TILE * 2) p.x = boss.x - TILE * 2;
 
       p.animT += dt;
       if (p.animT > 1000 / WALK_FPS) { p.animT = 0; p.frame = (p.frame + 1) % 6; }
@@ -1152,7 +1182,7 @@ class Game {
       // a step may not enter a safe zone (one already inside may only move outward)
       const nd = safeDist(nx, ny);
       const intoSafe = nd <= R && nd <= safeDist(e.x, e.y);
-      if (dist < 2 || intoSafe || this.blockedAt(nx, ny - 6)) {   // arrived, or bumped into something
+      if (dist < 2 || intoSafe || this.blockedAt(nx, ny - TILE / 2)) {   // arrived, or bumped into something
         w.moving = false; w.wait = restFor(ow); continue;
       }
       if (Math.abs(dx) > 0.5) e.face = dx > 0 ? 1 : -1;
@@ -1172,6 +1202,13 @@ class Game {
     for (const ex of (w.exits || []))
       for (let ty = ex.ty0; ty <= ex.ty1; ty++) pts.push(at(ex.side === "east" ? MAP_W - 1 : 0, ty));
     return (w._safe = pts);
+  }
+
+  /* would standing at (px,py) trigger a door or map-edge exit in this area? */
+  isWayOut(px, py) {
+    const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE), w = this.world;
+    if ((w.portals || []).some(d => d.tx === tx && d.ty === ty)) return true;
+    return (w.exits || []).some(ex => ty >= ex.ty0 && ty <= ex.ty1 && (ex.side === "east" ? tx >= MAP_W - 2 : tx <= 1));
   }
 
   /* leave through a doorway in the wall -> begin a fade to the next room */
@@ -1204,7 +1241,9 @@ class Game {
       const cfg = ENEMY_TYPES[e.type];
       const d = Math.hypot(p.x - e.x, p.y - (e.y - TILE / 2));
       if (cfg.boss) {                                 // the troll: gated by level
-        if (d < TILE * 2.6 && !(this.bossTalkCD > 0)) {
+        // it guards the whole width of its lair: stepping up to its line counts as approaching
+        const atLine = p.x >= e.x - TILE * 2.2;
+        if ((d < TILE * 2.6 || atLine) && !(this.bossTalkCD > 0)) {
           this.bossTalkCD = 5000;
           if (this.player.lv < 4) {                   // too weak — only a warning
             this.dialogue = { name: this.player.name, page: 0, lines: [
@@ -1246,6 +1285,12 @@ class Game {
     this.player.y = e.ty * TILE + TILE / 2;
     this.encounter = null; this.dialogue = null; this.shop = null; this.cardshop = null; this.encounterCD = 1200; this.bossTalkCD = 0;
     this.portalCD = 600;     // brief grace so we don't instantly re-trigger the door we arrived on
+    if (id === "koro" && this.stats && !(this.stats.visited || {}).koro) {
+      this.queuedDialogue = { name: this.player.name, page: 0, lines: [   // first steps into town
+        ["The Town of Koro.", "Civilization, at last."],
+        ["I shall meet my contact at the", "Dragon Den Inn."],
+      ]};
+    }
     this.updateQuestsForArea(id);
     if (this.stats) { (this.stats.visited || (this.stats.visited = {}))[id] = true; this.checkAchievements(); }
     if (this.player.party.length) this.seedTrail();

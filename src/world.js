@@ -160,7 +160,7 @@ function buildRoom3() {
   r.enemyDefs = [{ id: 0, type: "troll", tx, ty: cy, footprint }];
   r.exits = [
     { side: "west", ty0: cy - 1, ty1: cy + 1, to: "room2", entry: "east" },
-    { side: "east", ty0: cy - 1, ty1: cy + 1, to: "koro", entry: "from_room3" },
+    { side: "east", ty0: cy - 1, ty1: cy + 1, to: "koro", entry: "from_room3", autosave: true },
   ];
   r.entries = { west: { tx: r.ix0 + 1, ty: cy }, from_koro: { tx: ix1 - 1, ty: cy } };
   return r;

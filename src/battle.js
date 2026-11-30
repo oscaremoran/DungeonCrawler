@@ -1,4 +1,5 @@
 /* Game battle methods (attached to the prototype) */
+const SKILL_LUNGE_MS = 180;   // an enemy special's strike: faster than the 300ms normal lunge
 Object.assign(Game.prototype, {
 
   /* ------------------------------- battle -------------------------------- */
@@ -267,10 +268,17 @@ Object.assign(Game.prototype, {
           ]};
         }};
       }
-      if (ENEMY_TYPES[tgt.type].boss) { this.beginBossOutro(); return; }
-      // back away from where it stood, but only onto open ground (rooms have walls)
-      const ny = this.player.y + TILE * 2.2;
-      if (!this.blockedAt(this.player.x, ny)) this.player.y = ny;
+      if (ENEMY_TYPES[tgt.type].boss) this.queueBossOutro();   // stay in the lair; the road east is open
+      else {
+        // back away from where it stood: the first of down / up / left / right that
+        // lands on open ground and not on a doorway or exit (which would whisk the
+        // hero off to another area); otherwise stay put
+        const p = this.player, d = TILE * 2.2;
+        for (const [dx, dy] of [[0, d], [0, -d], [-d, 0], [d, 0]]) {
+          const nx = p.x + dx, ny = p.y + dy;
+          if (!this.blockedAt(nx, ny) && !this.isWayOut(nx, ny)) { p.x = nx; p.y = ny; break; }
+        }
+      }
     }
     // We're already standing in the overworld, so don't fade out to black and
     // back in (that read as an extra blackout). Just hold black and fade in once.
@@ -280,26 +288,17 @@ Object.assign(Game.prototype, {
   },
 
   /* troll defeated: hero speaks -> fade to black -> arrive in Koro -> speak again */
-  beginBossOutro() {
-    const nm = this.player.name;
+  /* troll defeated: the hero speaks once back in the lair (shown as the battle
+     fades out, like any other fight). The way east to Koro is now open; the
+     arrival lines play when the hero first walks into town (see enterArea). */
+  queueBossOutro() {
     this.queuedDialogue = {
-      name: nm, page: 0,
+      name: this.player.name, page: 0,
       lines: [
         ["A Troll? Koro must be in dire trouble", "if a Troll has reached this close to the city."],
         ["Koro can't be far now.", "I'll rest within its walls."],
       ],
-      onClose: () => {
-        this.queuedDialogue = {
-          name: nm, page: 0,
-          lines: [
-            ["The Town of Koro.", "Civilization, at last.", "Greenwood is behind me."],
-            ["I shall meet my contact at the", "Dragon Den Inn."],
-          ],
-        };
-        this.goToArea("koro", "enter", true);         // fade to black -> Koro (autosaves)
-      },
     };
-    this.beginTransition("overworld");                // fade back into the lair first
   },
 
   battleKey(key) {
@@ -537,11 +536,14 @@ Object.assign(Game.prototype, {
         }
         break;
       case "enemy_skill":
+        // a special: hold the wind-up pose (trembling) while the "uses X!" banner
+        // reads, then strike with the normal attack animation played FASTER
+        // (SKILL_LUNGE_MS vs a normal 300ms lunge) and snap back quickly
         if (b.step === "wind") {
-          b.eLunge = Math.min(1, 1 - b.timer / 1680);
+          b.eLunge = b.timer > SKILL_LUNGE_MS ? 0 : Math.min(1, 1 - b.timer / SKILL_LUNGE_MS);
           if (b.timer <= 0) { this.applyEnemySkill(b.enemySkill); b.step = "impact"; b.timer = 620; b.skillFlash = b.enemySkill.kind; }
         } else {
-          b.eLunge = Math.max(0, b.timer / 620);
+          b.eLunge = Math.max(0, (b.timer - 320) / 300);   // back in 300ms; the flash lingers for the rest
           if (b.timer <= 0) { b.skillFlash = null; this.startHeroTurn(); }
         }
         break;
@@ -669,7 +671,10 @@ Object.assign(Game.prototype, {
       let grp = A.idle, fr = 0, eOff = 0, jitter = 0;
       if (b.enemy.dead) { grp = A.death; fr = Math.min(nf(grp), (b.enemy.deathT / (1000 / 6)) | 0); }
       else if (b.enemy.hurtT > 0) { grp = A.hurt; fr = Math.min(nf(grp), ((380 - b.enemy.hurtT) / (380 / ANIM_FRAMES[grp])) | 0); jitter = (Math.random() - 0.5) * 6; }
-      else if (b.phase === "enemy_attack" || b.phase === "enemy_skill") { grp = A.attack; fr = Math.min(nf(grp), (b.eLunge * ANIM_FRAMES[grp]) | 0); eOff = b.eLunge * (b.phase === "enemy_skill" ? 60 : 80); }
+      else if (b.phase === "enemy_attack" || b.phase === "enemy_skill") {
+        grp = A.attack; fr = Math.min(nf(grp), (b.eLunge * ANIM_FRAMES[grp]) | 0); eOff = b.eLunge * 80;
+        if (b.phase === "enemy_skill" && b.step === "wind" && b.eLunge === 0) jitter = (Math.random() - 0.5) * 5;   // charging up
+      }
       else { grp = A.idle; fr = ((b.animT / 180) | 0) % ANIM_FRAMES[grp]; }
       const eAlpha = b.enemy.dead ? Math.max(0, 1 - b.enemy.deathT / 1300) : 1;
       ctx.globalAlpha = eAlpha;

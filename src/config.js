@@ -9,7 +9,7 @@ const TILE = 48;          // on-screen size of one ground tile (px)
 const MAP_W = 44;         // map width  in tiles
 const MAP_H = 32;         // map height in tiles
 const WALK_FPS = 10;      // walk-cycle frames per second
-const SPEED = 2.6;        // walk speed (px / frame @60fps)
+const SPEED = 3.0;        // walk speed (px / frame @60fps); Shift multiplies by RUN_MULT
 const RUN_MULT = 1.8;
 
 /* ground tile ids */
@@ -73,7 +73,7 @@ const GOB_ANIMS   = { gob_idle: 4, gob_walk: 6, gob_attack: 6, gob_hurt: 3, gob_
 const TROLL_ANIMS = { troll_idle: 4, troll_walk: 6, troll_attack: 3, troll_hurt: 3, troll_death: 4 };
 // Mercenary — sliced from the Thrust spritesheet (merc_thrust = the jab he attacks with)
 const MERC_ANIMS  = { merc_idle: 8, merc_thrust: 8, merc_hurt: 4, merc_die: 6 };
-// Gray Wolf — sliced from a 4x4 sheet (idle / charge / attack / hurt+dead)
+// Giant Wolf — sliced from a 4x4 sheet (idle / charge / attack / hurt+dead)
 const WOLF_ANIMS  = { wolf_idle: 4, wolf_charge: 4, wolf_attack: 4, wolf_hurt: 2, wolf_death: 2 };
 // Xal'Korr skeletons — sliced from the bone-legion sheet (see slice_skeletons.py)
 const SKW_ANIMS   = { skw_idle: 4, skw_walk: 5, skw_attack: 5, skw_hurt: 5, skw_death: 5 };  // warrior
@@ -116,6 +116,7 @@ const EQUIP = [
 ];
 const EQUIP_BY_ID = Object.fromEntries(EQUIP.map(e => [e.id, e]));
 const EQUIP_SLOTS = ["weapon", "armor"];
+const STARTER_GEAR = ["wood_sword", "cloak"];   // what a new hero starts wearing
 const EQUIP_SLOTLABEL = { weapon: "Weapon", armor: "Armor" };
 
 /* enemy archetypes — overworld sprite + battle sprite/stat block.
@@ -151,8 +152,8 @@ const ENEMY_TYPES = {
     battle: { idle: "gob_idle", attack: "gob_attack", hurt: "gob_hurt", death: "gob_die", h: 0.26, flip: false },
   },
   wolf: {
-    name: "Gray Wolf", hp: 190, atk: 20, def: 7, exp: 36, gold: 38,
-    intro: "A Gray Wolf bares its fangs and lunges!",
+    name: "Giant Wolf", hp: 190, atk: 20, def: 7, exp: 36, gold: 38,
+    intro: "A Giant Wolf bares its fangs and lunges!",
     skillMeter: 18,            // aggressive — charges its skill fast
     skills: [
       { name: "Lunging Bite", kind: "hit", power: 1.7 },
@@ -364,10 +365,14 @@ const ACHIEVEMENTS = [
     test: g => g.player.lv >= 10 },
   { id: "not_alone",    name: "Not Alone",       icon: "allies", desc: "Recruit a companion.",
     test: g => g.player.party.some(m => m.id === "ally") },
-  { id: "spellsword",   name: "Spellsword",      icon: "spark",  desc: "Equip your first skill.",
-    test: g => (g.player.skills || []).length >= 1 },
-  { id: "geared_up",    name: "Geared Up",       icon: "armor",  desc: "Wear a weapon and armor at once.",
-    test: g => !!(g.player.equip.weapon && g.player.equip.armor) },
+  { id: "spellsword",   name: "Skill Master",    icon: "spark",  desc: "Equip your first skill.",
+    // a real skill in a slot (the Skills screen pads empty slots with nulls)
+    test: g => [g.player, ...g.player.party].some(c => (c.skills || []).some(Boolean)) },
+  { id: "geared_up",    name: "Geared Up",       icon: "armor",  desc: "Wear a new weapon and new armor at once.",
+    // the Wood Sword + Cloak you start in don't count: both pieces must be upgrades
+    test: g => [g.player, ...g.player.party].some(c => c.equip
+      && c.equip.weapon && !STARTER_GEAR.includes(c.equip.weapon)
+      && c.equip.armor && !STARTER_GEAR.includes(c.equip.armor)) },
   { id: "treasure",     name: "Treasure Hunter", icon: "chest",  desc: "Open a treasure chest.",
     test: g => (g.stats.chests || 0) >= 1 },
   { id: "moneybags",    name: "Moneybags",       icon: "coin",   desc: "Amass 500 gold.",

@@ -33,8 +33,8 @@ don't mind hard-reloading.
 | **← →** on Skills / Equip | Switch between the hero and the companion |
 | **Del** twice on the save list | Delete a save |
 
-On the Skills and Equip screens, **Enter** equips or removes the selected entry.
-You can also drag entries with the mouse.
+On the Skills and Equip screens, **Enter** or a mouse click equips or removes
+the selected entry. Clicking a filled slot empties it.
 
 ## How the game plays
 
