@@ -38,6 +38,9 @@ the selected entry. Clicking a filled slot empties it.
 
 ## How the game plays
 
+- **Prologue:** after picking a difficulty, a cutscene in a candle-lit cave
+  shows Peleth betrayed by his mercenaries and the masked Skull (Esc skips it);
+  then you name the hero.
 - **Story path:** Greenwood Forest → Goblin Warren → Troll's Lair (the boss
   needs Level 4) → Koro → Dragon Den Inn (recruit your contact, Elara, then
   the mercenary ambush) → Koro's north gate opens → Northern Road → Xal'Korr.
@@ -68,6 +71,7 @@ src/game.js       the Game class: input, overworld update, NPCs and shops, quest
 src/render.js     drawing: overworld, minimap, menus, dialogue, title and other screens
 src/battle.js     the turn-based battle system and its drawing
 src/backdrop.js   battle backgrounds, one per kind of place, built from the area art
+src/prologue.js   the prologue: its script (PROLOGUE_SCRIPT), the cave map and the scene player
 src/main.js       loads the images, then starts the game
 assets/           sprites and tiles (assets/_* is generated scratch output, ignored by git)
 tools/            dev pages (see below)
@@ -86,6 +90,9 @@ serve.py          no-cache dev server
 - **A new area:** write a `build*()` function in `world.js`, register it in
   `Game.newGame()`, connect it with `exits` (map edges) or `portals` (door tiles)
   plus `entries`, and give it a name in `AREA_NAMES`.
+- **Prologue / cutscenes:** edit `PROLOGUE_SCRIPT` at the top of `src/prologue.js`.
+  Each line is one step (say, walk, face, pose, attack, fade, text card, wait,
+  music…); the comment above it lists every step type.
 - **Music:** tracks are data in `GameAudio._tracks()`. `Game.updateMusic()` picks
   the track for the current screen and area.
 

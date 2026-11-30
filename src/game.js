@@ -162,7 +162,7 @@ class Game {
       else if (key === "escape") this.beginTransition("title");
       else if (key === "enter" || key === " ") {
         this.difficulty = ["casual", "normal", "hard", "hardcore"][this.difficultySel];
-        this.beginTransition("name");
+        this.beginTransition("prologue");               // story opening, then naming (see prologue.js)
       }
       return;
     }
@@ -204,6 +204,7 @@ class Game {
       }
       return;
     }
+    if (this.state === "prologue") { this.prologueKey(key); return; }
     if (this.state === "battle") { this.battleKey(key); return; }
     if (this.state === "gameover") { this.gameoverKey(key); return; }
     if (this.state === "overworld") {
@@ -391,7 +392,7 @@ class Game {
         this.dialogue = {
           name: n.name, page: 0, portrait: "ally_portrait",
           lines: [
-            ["You're the one who felled the Troll?", "Nice work, the boss says to", "go to Xal'Korr, City of Bone."],
+            ["You're the one who felled the Troll?", "Nice work. The boss said to", "go to Xal'Korr, City of Bone."],
             ["It's deadly, but", "we'd make a better profit."],
             ["Let me come with you.", "Two blades are better than one."],
             ["Let's talk to the innkeeper.", "He'll unlock the north gate for us."],
@@ -1072,6 +1073,7 @@ class Game {
       this.fade = Math.min(1, this.fade + dt / 380);
       if (this.fade >= 1) {
         this.state = this.exitTo; this.exiting = false;
+        if (this.state === "prologue") this.startPrologue();
         if (this.state === "overworld" && !this.introShown) { this.introShown = true; this.startIntro(); }
         else if (this.state === "overworld") this.showQueuedDialogue();
       }
@@ -1087,6 +1089,7 @@ class Game {
     const hudName = areaName(this.area);
     if (this.hudArea && this.hudArea.textContent !== hudName) this.hudArea.textContent = hudName;
 
+    if (this.state === "prologue") { this.updatePrologue(dt); return; }
     if (this.state === "battle") { this.updateBattle(dt); return; }
     if (this.state !== "overworld") return;
 
@@ -1343,6 +1346,7 @@ class Game {
       : area.startsWith("koro") ? "koro"
       : area === "worldmap" || area === "arena" ? "road"
       : area === "xalkorr" ? "xalkorr" : "overworld";
+    else if (s === "prologue") track = this.prologue ? this.prologue.music : null;
     else if (s === "title" || s === "difficulty" || s === "name" || s === "saveselect") track = "title";
     else track = null;
     this.audio.playMusic(track);

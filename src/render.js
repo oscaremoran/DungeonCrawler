@@ -60,6 +60,7 @@ Object.assign(Game.prototype, {
     else if (this.state === "name") this.renderName();
     else if (this.state === "saveselect") this.renderSaveSelect();
     else if (this.state === "gameover") this.renderGameOver();
+    else if (this.state === "prologue") this.renderOverworld();   // the cave scene (prologue.js)
     else if (this.state === "battle" && this.battle) this.renderBattle();
     else if (this.encounter && this.encounter.phase === "whirl") this.renderWhirl();
     else this.renderOverworld();
@@ -74,6 +75,7 @@ Object.assign(Game.prototype, {
       ctx.fillStyle = `rgba(0,0,0,${this.fade})`;
       ctx.fillRect(0, 0, this.cv.width, this.cv.height);
     }
+    if (this.state === "prologue" && this.prologue) { this.drawPrologueCard(); this.drawPrologueHint(); }
   },
 
   /* ----------------------------- title screen ---------------------------- */
@@ -220,6 +222,10 @@ Object.assign(Game.prototype, {
       x: Math.round(Math.max(0, Math.min(MAP_W * TILE - viewW, p.x - viewW / 2))),
       y: Math.round(Math.max(0, Math.min(MAP_H * TILE - viewH, p.y - viewH / 2))),
     };
+    const pr = this.prologue;
+    if (pr && pr.shake > 0) {                          // prologue hits shake the camera
+      this.cam.x += Math.round((Math.random() - 0.5) * 10); this.cam.y += Math.round((Math.random() - 0.5) * 8);
+    }
     const cam = this.cam;
 
     ctx.clearRect(0, 0, viewW, viewH);
@@ -325,8 +331,10 @@ Object.assign(Game.prototype, {
       }
     }
     // party followers trail the hero along recent poses (walk-cycle animated)
+    // prologue: its cast replaces the hero and party
+    if (pr) for (const a of Object.values(pr.actors)) renderables.push({ sortY: a.y, draw: () => this.drawProloguePerson(a) });
     const heroPixelH = p.wTiles * TILE * (art.idle.height / art.idle.width);   // Garran's on-screen height
-    p.party.forEach((m, i) => {
+    if (!pr) p.party.forEach((m, i) => {
       const pose = this.trail[Math.min(this.trail.length - 1, 14 * (i + 1))];
       if (!pose) return;
       const base = m.sprite || "ally_idle", stem = base.replace(/_idle$/, "");
@@ -338,7 +346,7 @@ Object.assign(Game.prototype, {
       }});
     });
     const pFrame = p.moving ? art["walk_" + p.frame] : art.idle;
-    renderables.push({
+    if (!pr) renderables.push({
       sortY: p.y,
       draw: () => {
         this.drawSprite(pFrame, p.x, p.y + 14, p.wTiles, p.face === 1);
@@ -347,8 +355,10 @@ Object.assign(Game.prototype, {
     renderables.sort((a, b) => a.sortY - b.sortY);
     for (const r of renderables) r.draw();
 
-    // --- minimap (hidden while a full-screen panel is up) ---
-    if (!this.ui && !this.shop && !this.cardshop && !this.dialogue && !this.naming && !this.prompt) this.drawMinimap();
+    if (pr) this.drawCaveLighting();
+
+    // --- minimap (hidden while a full-screen panel is up, and in the prologue) ---
+    if (!pr && !this.ui && !this.shop && !this.cardshop && !this.dialogue && !this.naming && !this.prompt) this.drawMinimap();
 
     // --- overlays ---
     if (this.ui) this.drawMenu();
@@ -1531,7 +1541,7 @@ Object.assign(Game.prototype, {
     const garranAR = this.art.portrait.width / this.art.portrait.height;
     this.drawPortrait(bx + 28, by + 28, portraitH);
     const colX = bx + 28 + portraitH * garranAR + 24;
-    this.text("NAME THE WARRIOR", colX, by + 56, { size: 24, bold: true, color: "#ffe9a0" });
+    this.text("NAME THE BODYGUARD", colX, by + 56, { size: 24, bold: true, color: "#ffe9a0" });
 
     // name field
     const fy = by + 92, fw = bw - (colX - bx) - 36;

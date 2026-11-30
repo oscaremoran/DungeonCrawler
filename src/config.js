@@ -86,6 +86,11 @@ for (const [g, n] of Object.entries(ANIM_FRAMES))
 for (const s of ["skill_fire", "skill_shield", "skill_bolt", "skill_heal", "skill_ember", "skill_inferno", "skill_jolt", "skill_mend"]) ASSETS[s] = `assets/${s}.png`;
 for (const s of ["diff_casual", "diff_normal", "diff_hard", "diff_hardcore"]) ASSETS[s] = `assets/${s}.png`;
 ASSETS.you_died = "assets/you_died.png";
+// prologue cast (sliced by slice_prologue.py): Peleth and the masked "Skull"
+for (const s of ["peleth_down_0", "peleth_down_1", "peleth_down_2", "peleth_up_0", "peleth_up_1", "peleth_up_2",
+                 "peleth_left_0", "peleth_left_1", "peleth_left_2", "peleth_talk", "peleth_hurt", "peleth_dead", "peleth_portrait",
+                 "skull_down_0", "skull_left_0", "skull_left_1", "skull_left_2", "skull_attack", "skull_dead", "skull_portrait"])
+  ASSETS[s] = `assets/${s}.png`;
 
 /* learnable skills (drag into slots; cost MP in battle) */
 const SKILLS = [
