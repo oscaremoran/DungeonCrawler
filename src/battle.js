@@ -38,6 +38,14 @@ Object.assign(Game.prototype, {
   },
   battleMsg(s) { this.battle.msg = s; },
   calcDmg(atk, def) { return Math.max(1, atk - def + (Math.floor(Math.random() * 4) - 1)); },
+  /* damage an enemy deals: atk² / (atk + def), ±10%, times the move's power.
+     Defense softens a blow but can't erase it (with atk − def, armor soon cut
+     ordinary hits to 1 and only specials hurt); a special of power 1.7 hits
+     exactly 1.7× as hard as a normal attack. */
+  enemyDmg(atk, def, power = 1) {
+    const base = (atk * atk) / (atk + Math.max(0, def));
+    return Math.max(1, Math.round(base * power * (0.9 + Math.random() * 0.2)));
+  },
 
   /* critical-hit chance (as a fraction): the hero/ally crit at LV%, the enemy at
    * (maxHP / 20)% — so tougher foes land crits more often. */
@@ -56,10 +64,10 @@ Object.assign(Game.prototype, {
 
   /* the enemy lands a blow on "hero" or "ally": applies defend/shield mitigation,
      hp + KO bookkeeping, and a damage float. Returns the damage dealt. */
-  enemyHit(who, atkVal, announce) {
+  enemyHit(who, atkVal, announce, power = 1) {
     const b = this.battle;
     if (who === "ally") {
-      let dmg = this.calcDmg(atkVal, b.ally.def);
+      let dmg = this.enemyDmg(atkVal, b.ally.def, power);
       const c = this.applyCrit(dmg, "enemy"); dmg = c.dmg;
       if (b.allyShieldBuff) { dmg = Math.max(1, Math.floor(dmg * 0.3)); b.allyShieldBuff = false; }
       else if (b.allyDefending) dmg = Math.max(1, Math.floor(dmg / 2));
@@ -72,7 +80,7 @@ Object.assign(Game.prototype, {
       else if (announce) this.battleMsg(b.ally.name + " takes " + dmg + " damage!");
       return dmg;
     }
-    let dmg = this.calcDmg(atkVal, this.defTotal());
+    let dmg = this.enemyDmg(atkVal, this.defTotal(), power);
     const c = this.applyCrit(dmg, "enemy"); dmg = c.dmg;
     if (b.shieldBuff) { dmg = Math.max(1, Math.floor(dmg * 0.3)); b.shieldBuff = false; }
     else if (b.defending) dmg = Math.max(1, Math.floor(dmg / 2));
@@ -92,7 +100,7 @@ Object.assign(Game.prototype, {
     const b = this.battle, e = b.enemy, nm = "The " + e.name;
     if (sk.kind === "combo") {                       // Boulder Throw, then a Frenzy that buffs future turns
       const who = b.heroKO ? "ally" : (b.ally && !b.ally.ko && Math.random() < 0.4 ? "ally" : "hero");
-      this.enemyHit(who, Math.round(e.atk * (sk.power || 1.7)), true);
+      this.enemyHit(who, e.atk, true, sk.power || 1.7);
       e.atk = Math.round(e.atk * (sk.buff || 1.2));
       this.battleMsg(nm + " hurls a boulder and flies into a frenzy!");
     } else if (sk.kind === "heal") {
@@ -104,14 +112,13 @@ Object.assign(Game.prototype, {
       e.atk = Math.round(e.atk * (sk.buff || 1.3));
       this.battleMsg(nm + " works into a frenzy — its attack rises!");
     } else if (sk.kind === "double") {
-      const atk = Math.round(e.atk * (sk.power || 1));
-      this.enemyHit("hero", atk, false);
-      if (b.ally && !b.ally.ko) this.enemyHit("ally", atk, false);
+      this.enemyHit("hero", e.atk, false, sk.power || 1);
+      if (b.ally && !b.ally.ko) this.enemyHit("ally", e.atk, false, sk.power || 1);
       this.battleMsg(nm + "'s " + sk.name + " tears through the party!");
     } else { // "hit" — a heavy single-target strike
       const allyUp = b.ally && !b.ally.ko;
       const who = b.heroKO ? "ally" : (allyUp && Math.random() < 0.4 ? "ally" : "hero");
-      this.enemyHit(who, Math.round(e.atk * (sk.power || 1.5)), true);
+      this.enemyHit(who, e.atk, true, sk.power || 1.5);
     }
   },
 
@@ -647,22 +654,15 @@ Object.assign(Game.prototype, {
   renderBattle() {
     const ctx = this.ctx, W = this.cv.width, H = this.cv.height, b = this.battle, p = this.player, art = this.art;
 
-    // --- backdrop: forest dusk + grassy battlefield ---
-    const sky = ctx.createLinearGradient(0, 0, 0, H * 0.62);
-    sky.addColorStop(0, "#16241d"); sky.addColorStop(0.6, "#274a32"); sky.addColorStop(1, "#3f6e44");
-    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H * 0.62);
-    const gnd = ctx.createLinearGradient(0, H * 0.55, 0, H);
-    gnd.addColorStop(0, "#3c6438"); gnd.addColorStop(1, "#24401f");
-    ctx.fillStyle = gnd; ctx.fillRect(0, H * 0.55, W, H * 0.45);
-    // distant tree-line silhouette
-    ctx.fillStyle = "rgba(15,30,18,0.55)";
-    ctx.beginPath(); ctx.moveTo(0, H * 0.55);
-    for (let x = 0; x <= W; x += 24) ctx.lineTo(x, H * 0.50 + Math.sin(x / 60) * 12 + Math.sin(x / 23) * 6);
-    ctx.lineTo(W, H * 0.55); ctx.closePath(); ctx.fill();
+    // --- backdrop: matches the area the fight is in (see backdrop.js) ---
+    this.drawBattleBackdrop(W, H);
 
     const exX = W * 0.27, eBaseY = H * 0.64;
-    const hxX = W * 0.74, hBaseY = H * 0.66;
-    const ayX = W * 0.88, ayBaseY = H * 0.55;        // Elara stands behind & right of the hero
+    // the party stands side by side on one ground line, the hero nearer the foe;
+    // both drawn PARTY_H tall (their art lines up at equal heights, as in the overworld)
+    const PARTY_H = H * 0.26;
+    const hxX = W * 0.70, hBaseY = H * 0.66;
+    const ayX = W * 0.86, ayBaseY = hBaseY;
 
     // --- enemy, faces right toward the hero (sprite groups vary by type) ---
     if (b.phase !== "victory" && b.phase !== "levelup") {
@@ -691,8 +691,8 @@ Object.assign(Game.prototype, {
     if (b.phase !== "victory" && b.phase !== "levelup") {
       ctx.globalAlpha = b.heroKO ? 0.4 : 1;           // a downed hero is greyed out
       const hcx = hxX + hOff + hjit;
-      this.drawBattleSprite(hFrame, hcx, hBaseY, H * 0.26, false);
-      if (b.phase === "hero_attack") this.drawHandWeapon(hcx, hBaseY, H * 0.26, b.heroLunge, this.player.equip.weapon, false);
+      this.drawBattleSprite(hFrame, hcx, hBaseY, PARTY_H, false);
+      if (b.phase === "hero_attack") this.drawHandWeapon(hcx, hBaseY, PARTY_H, b.heroLunge, this.player.equip.weapon, false);
       ctx.globalAlpha = 1;
     }
 
@@ -702,13 +702,12 @@ Object.assign(Game.prototype, {
       if (b.ally.ko) aImg = art.ally_hurt;
       else if (b.ally.hurtT > 0) { aImg = art.ally_hurt; ajit = (Math.random() - 0.5) * 6; }
       else if (b.phase === "ally_attack" && b.step === "lunge") { aImg = art.ally_walk_1; aOff = -b.allyLunge * 80; }
-      const bob = b.ally.ko ? 0 : Math.sin(b.animT / 300) * 2;
       const acx = ayX + aOff + ajit;
       ctx.globalAlpha = b.ally.ko ? 0.45 : 1;
-      this.drawBattleSprite(aImg, acx, ayBaseY + bob, H * 0.22, false);
+      this.drawBattleSprite(aImg, acx, ayBaseY, PARTY_H, false);
       if (b.phase === "ally_attack") {
         const am = this.player.party.find(m => m.id === "ally");
-        this.drawHandWeapon(acx, ayBaseY + bob, H * 0.22, b.allyLunge, am && am.equip && am.equip.weapon, false);
+        this.drawHandWeapon(acx, ayBaseY, PARTY_H, b.allyLunge, am && am.equip && am.equip.weapon, false);
       }
       ctx.globalAlpha = 1;
     }

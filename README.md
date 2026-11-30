@@ -67,6 +67,7 @@ src/game.js       the Game class: input, overworld update, NPCs and shops, quest
                   achievements, saving and loading, area transitions
 src/render.js     drawing: overworld, minimap, menus, dialogue, title and other screens
 src/battle.js     the turn-based battle system and its drawing
+src/backdrop.js   battle backgrounds, one per kind of place, built from the area art
 src/main.js       loads the images, then starts the game
 assets/           sprites and tiles (assets/_* is generated scratch output, ignored by git)
 tools/            dev pages (see below)

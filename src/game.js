@@ -492,7 +492,7 @@ class Game {
   offerInnRest() {
     const p = this.player;
     const full = p.hp >= p.maxhp && p.mp >= p.maxmp
-      && p.party.every(m => (m.hp ?? m.maxhp) >= m.maxhp);
+      && p.party.every(m => (m.hp ?? m.maxhp) >= m.maxhp && (m.mp ?? m.maxmp) >= m.maxmp);
     if (full) { this.flash = { text: "You're healthy already — no need to rest.", t: 1700 }; return; }
     this.prompt = { sel: 0, text: "Rest at the inn for 250 gold?",
       onYes: () => this.restAtInn(), onNo: () => {} };
@@ -511,7 +511,7 @@ class Game {
     if (!s.healed && s.t >= s.dur / 2) {
       const p = this.player;
       p.hp = p.maxhp; p.mp = p.maxmp;
-      for (const m of p.party) m.hp = m.maxhp;          // allies recover too
+      for (const m of p.party) { m.hp = m.maxhp; m.mp = m.maxmp; }   // allies recover HP and MP too
       s.healed = true;
     }
     if (s.t >= s.dur) {
