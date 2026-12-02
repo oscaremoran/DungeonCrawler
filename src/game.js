@@ -31,7 +31,9 @@ class Game {
     addEventListener("keyup", e => { this.keys[e.key.toLowerCase()] = false; });
     // drop held keys when the window loses focus, or the hero keeps walking after an Alt-Tab
     addEventListener("blur", () => { this.keys = {}; });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) this.keys = {}; });
+    // another tab / window in front: silence the game until it's back
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.keys = {}; this.audio.setBackground(document.hidden); });
+    addEventListener("focus", () => this.audio.setBackground(document.hidden));
     // another tab changed the saves: re-read them next time
     addEventListener("storage", e => { if (!e.key || e.key === SAVE_KEY) this._saves = null; });
 
@@ -57,7 +59,8 @@ class Game {
     this.areas = {
       forest: buildWorld(1337), room2: buildRoom2(), room3: buildRoom3(), koro: buildKoro(),
       koro_def:   buildKoroInterior({ shop: "def",   returnEntry: "from_def" }),
-      koro_off:   buildKoroInterior({ shop: "off",   returnEntry: "from_off" }),
+      koro_off:   buildKoroInterior({ shop: "off",   returnEntry: "from_off", backRoom: "koro_back" }),
+      koro_back:  buildKoroInterior({ returnTo: "koro_off", returnEntry: "from_back" }),   // empty until its boss has art (pass boss: "<type>")
       koro_skill: buildKoroInterior({ shop: "skill", returnEntry: "from_skill" }),
       koro_inn:   buildKoroInterior({ inn: true, returnEntry: "from_inn" }),
       koro_cards: buildKoroInterior({ cards: true, returnEntry: "from_cards" }),
@@ -97,6 +100,7 @@ class Game {
       equipOwned: ["wood_sword", "cloak"],          // gear in the pack
       equip: { weapon: "wood_sword", armor: "cloak" },  // gear currently worn
       cards: {},           // monster trading cards collected: { type: count }
+      items: { hpotion: 2 },  // consumables carried: { id: count } (see ITEMS)
     };
     this.shop = null;        // null | { id, sel } — open storefront
     this.cardshop = null;    // null | { sel, reveal? } — Monster Cards purchase screen
@@ -210,10 +214,15 @@ class Game {
     if (this.state === "overworld") {
       if (this.encounter) return;                 // locked during roar/whirl
       if (this.sleeping) return;                  // locked during the inn blackout
+      if (this.transition) return;                // locked while fading between areas
+      if (this.cutscene) {                        // scripted scene: only its dialogue takes input
+        if (this.dialogue && (key === "enter" || key === " " || key === "escape")) this.advanceDialogue();
+        return;
+      }
       if (this.naming) { this.namingKey(key); return; }  // mid-game name-entry box
       if (this.prompt) {                           // yes/no confirmation (can sit over a shop)
         if (key === "arrowleft" || key === "a" || key === "arrowright" || key === "d") this.prompt.sel ^= 1;
-        else if (key === "escape") this.prompt = null;
+        else if (key === "escape") this.resolvePrompt(false);   // same as answering No
         else if (key === "enter" || key === " ") this.resolvePrompt(this.prompt.sel === 0);
         return;
       }
@@ -238,11 +247,17 @@ class Game {
   menuKey(key) {
     const ui = this.ui;
     // backing out of a sub-screen puts the cursor back on the entry it came from
-    const SCREEN_ENTRY = { skills: "Skills", equip: "Equip", status: "Status", bestiary: "Bestiary", achievements: "Achievements", quests: "Quests" };
+    const SCREEN_ENTRY = { items: "Items", skills: "Skills", equip: "Equip", status: "Status", bestiary: "Bestiary", achievements: "Achievements", quests: "Quests" };
     const back = () => {
       if (ui.screen === "main") { this.ui = null; return; }
       this.ui = { screen: "main", sel: Math.max(0, MAIN_MENU.indexOf(SCREEN_ENTRY[ui.screen])) };
     };
+    if (ui.screen === "items" && ui.pick) {           // choosing who drinks it
+      if (key === "escape") { ui.pick = null; this.audio.play("cancel"); }
+      else if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(key)) { ui.pick.sel ^= 1; this.audio.play("move"); }
+      else if (key === "enter" || key === " ") this.useItemField(ITEMS[ui.sel].id, ui.pick.sel === 0 ? this.player : this.getChar("ally"));
+      return;
+    }
     if (key === "escape") return back();
     // Switch the active character with ← / → on the Skills/Equip screens (if an ally is recruited).
     const switchKey = (ui.screen === "skills" || ui.screen === "equip")
@@ -251,6 +266,7 @@ class Game {
       if (this.player.party.some(m => m.id === "ally")) {
         ui.target = ui.target === "ally" ? "hero" : "ally";
         ui.hover = ui.screen === "skills" ? -1 : null;
+        if (ui.screen === "skills") ui.sel = Math.min(ui.sel, this.skillCatalog(this.activeChar()).length - 1);
       }
       return;
     }
@@ -261,7 +277,8 @@ class Game {
       else if (key === "arrowdown" || key === "s") { ui.sel = (ui.sel + 1) % n; this.audio.play("move"); }
       else if (key === "enter" || key === " ") {
         const pick = MAIN_MENU[ui.sel];
-        if (pick === "Status") this.ui = { screen: "status", sel: 0 };
+        if (pick === "Items") this.ui = { screen: "items", sel: 0, pick: null };
+        else if (pick === "Status") this.ui = { screen: "status", sel: 0 };
         else if (pick === "Skills") this.ui = { screen: "skills", sel: 0, hover: -1, target: "hero" };
         else if (pick === "Equip") this.ui = { screen: "equip", sel: 0, hover: null, target: "hero" };
         else if (pick === "Bestiary") this.ui = { screen: "bestiary", sel: 0 };
@@ -274,13 +291,23 @@ class Game {
         }
         else this.flash = { text: pick + " — not implemented yet", t: 1400 };
       }
+    } else if (ui.screen === "items") {
+      if (this.listNav(key, ITEMS.length)) return;
+      if (key === "enter" || key === " ") {
+        const it = ITEMS[ui.sel];
+        if (!(this.player.items[it.id] > 0)) { this.flash = { text: "You don't have any.", t: 1300 }; this.audio.play("cancel"); }
+        else if (this.hasAlly()) { ui.pick = { sel: 0 }; this.audio.play("move"); }
+        else this.useItemField(it.id, this.player);
+      }
     } else if (ui.screen === "bestiary") {
       this.gridNav(key, CARD_MONSTERS.length, ui.cols || 5);   // cols set by the renderer to match its grid
     } else if (ui.screen === "achievements") {
       this.gridNav(key, ACHIEVEMENTS.length, ui.cols || 4);
     } else if (ui.screen === "skills") {
-      if (this.listNav(key, SKILLS.length)) return;
-      if (key === "enter" || key === " ") this.toggleSkill(this.activeChar(), SKILLS[ui.sel].id);
+      const cat = this.skillCatalog(this.activeChar());
+      ui.sel = Math.min(ui.sel, cat.length - 1);
+      if (this.listNav(key, cat.length)) return;
+      if (key === "enter" || key === " ") this.toggleSkill(this.activeChar(), cat[ui.sel].id);
     } else if (ui.screen === "equip") {
       const owned = this.player.equipOwned;
       if (!owned.length) return;
@@ -302,8 +329,15 @@ class Game {
     const ui = this.ui;
     if (key === "arrowleft" || key === "a") ui.sel = (ui.sel + n - 1) % n;
     else if (key === "arrowright" || key === "d") ui.sel = (ui.sel + 1) % n;
-    else if (key === "arrowup" || key === "w") ui.sel = (ui.sel + n - cols) % n;
-    else if (key === "arrowdown" || key === "s") ui.sel = (ui.sel + cols) % n;
+    else if (key === "arrowup" || key === "w") {         // wrap to the bottom, same column
+      let s = ui.sel - cols;
+      if (s < 0) { s = Math.floor((n - 1) / cols) * cols + (ui.sel % cols); if (s >= n) s -= cols; }
+      ui.sel = s;
+    }
+    else if (key === "arrowdown" || key === "s") {       // wrap to the top, same column
+      const s = ui.sel + cols;
+      ui.sel = s < n ? s : ui.sel % cols;
+    }
     else return;
     this.audio.play("move");
   }
@@ -314,6 +348,15 @@ class Game {
     const sk = SKILL_BY_ID[id], p = this.player; if (!sk) return false;
     return p.boughtSkills.includes(id) || (!sk.shop && p.lv >= sk.unlock);
   }
+  /* can character `c` use skill `id`? Elara knows her healer kit by her own level */
+  knownBy(c, id) {
+    const kit = HEALER_KIT.find(k => k.id === id);
+    if (c !== this.player && kit && (c.lv || this.player.lv) >= kit.unlock) return true;
+    if (HEALER_SKILLS.some(s => s.id === id)) return false;   // healer-only: never the hero's
+    return this.skillKnown(id);
+  }
+  /* the skills listed on `c`'s Skills screen (Elara also sees her healer spells) */
+  skillCatalog(c) { return c === this.player ? SKILLS : [...SKILLS, ...HEALER_SKILLS]; }
   /* pad / trim a character's skill slots to the current slot count */
   fitSkillSlots(c) {
     const n = skillSlots(this.player.lv);
@@ -321,14 +364,19 @@ class Game {
     c.skills.length = n;
     return n;
   }
-  /* keyboard: equip a skill into the first free slot, or take it off if worn */
+  /* keyboard: equip a skill into the first free slot, or take it off if worn.
+     For Elara a healing spell goes into her green heal slot first. */
   toggleSkill(c, id) {
     const n = this.fitSkillSlots(c), sk = SKILL_BY_ID[id];
     const nope = text => { this.flash = { text, t: 1500 }; this.audio.play("cancel"); };
-    if (!this.skillKnown(id)) return nope(sk.shop ? "Buy it at the Skill Shop first." : "Unlocks at Level " + sk.unlock + ".");
+    const healer = c !== this.player, heals = isHealSkill(id);
+    if (!this.knownBy(c, id)) return nope(HEALER_SKILLS.includes(sk) ? c.name + " learns it at Level " + sk.unlock + "."
+      : sk.shop ? "Buy it at the Skill Shop first." : "Unlocks at Level " + sk.unlock + ".");
+    if (healer && c.healSlot === id) { c.healSlot = null; this.audio.play("cancel"); return; }
     const at = c.skills.indexOf(id);
     if (at >= 0) { c.skills[at] = null; this.audio.play("cancel"); return; }
-    if (!n) return nope("Skill slots unlock at Level 3.");
+    if (healer && heals && !c.healSlot) { c.healSlot = id; this.audio.play("confirm"); return; }
+    if (!n) return nope(healer && heals ? "The heal slot is full — remove its spell first." : "Skill slots unlock at Level 3.");
     const free = c.skills.indexOf(null);
     if (free < 0) return nope("All slots are full — remove a skill first.");
     c.skills[free] = id; this.audio.play("confirm");
@@ -345,6 +393,19 @@ class Game {
     const slot = EQUIP_BY_ID[id].slot;
     if (c.equip[slot] === id) { c.equip[slot] = null; this.audio.play("cancel"); }
     else { this.wearGear(c, id); this.audio.play("confirm"); }
+  }
+
+  /* drink a potion outside battle (from the Items screen) */
+  useItemField(id, c) {
+    const it = ITEM_BY_ID[id], p = this.player, pool = it.restores, max = pool === "hp" ? c.maxhp : c.maxmp;
+    if (!(p.items[id] > 0)) return;
+    if ((c[pool] ?? max) >= max) { this.flash = { text: c.name + "'s " + pool.toUpperCase() + " is already full.", t: 1400 }; this.audio.play("cancel"); return; }
+    const amt = Math.min(itemAmount(it, max), max - (c[pool] || 0));
+    c[pool] = (c[pool] || 0) + amt;
+    p.items[id]--;
+    if (this.ui) this.ui.pick = null;
+    this.audio.play("heal");
+    this.flash = { text: c.name + " recovers " + amt + " " + pool.toUpperCase() + ".", t: 1500 };
   }
 
   /* open the nearest unopened chest the hero is standing beside */
@@ -537,9 +598,10 @@ class Game {
       id: "ally", name: nm, sprite: n.sprite,
       lv, exp: 0, expNext: 24 + (lv - 1) * 12,        // Elara levels up alongside the hero
       maxhp: 28 + lv * 4, hp: 28 + lv * 4,
-      maxmp: 6 + lv * 2, mp: 6 + lv * 2,
-      atk: 7 + lv, def: 3 + ((lv / 2) | 0),
+      maxmp: 10 + lv * 3, mp: 10 + lv * 3,          // a healer: deep MP, a light blade
+      atk: 6 + lv, def: 3 + ((lv / 2) | 0),
       skills: [],                                  // her equipped skill slots (shared catalog)
+      healSlot: "heal",                            // her extra green slot: healing spells only
       equip: { weapon: null, armor: null },        // her worn gear (shared catalog)
     });
     this.removeContactFromInn();
@@ -748,6 +810,7 @@ class Game {
   }
   ownsWare(w) {
     const p = this.player;
+    if (w.type === "item") return false;               // consumables: buy as many as you like
     return w.type === "skill" ? (p.boughtSkills.includes(w.id) || p.skills.includes(w.id))
                               : p.equipOwned.includes(w.id);
   }
@@ -755,7 +818,7 @@ class Game {
   confirmBuy(w) {
     if (this.ownsWare(w)) { this.flash = { text: "You already have that.", t: 1200 }; this.audio.play("cancel"); return; }
     if (this.player.gold < w.price) { this.flash = { text: "Not enough gold.", t: 1200 }; this.audio.play("cancel"); return; }
-    const name = w.type === "skill" ? SKILL_BY_ID[w.id].name : EQUIP_BY_ID[w.id].name;
+    const name = w.type === "skill" ? SKILL_BY_ID[w.id].name : w.type === "item" ? ITEM_BY_ID[w.id].name : EQUIP_BY_ID[w.id].name;
     this.prompt = { sel: 0, text: "Buy " + name + " for " + w.price + " gold?", onYes: () => this.buyWare(w), onNo: () => {} };
   }
   buyWare(w) {
@@ -764,7 +827,10 @@ class Game {
     if (p.gold < w.price) { this.flash = { text: "Not enough gold.", t: 1200 }; this.audio.play("cancel"); return; }
     p.gold -= w.price;
     this.audio.play("buy");
-    if (w.type === "skill") {
+    if (w.type === "item") {
+      p.items[w.id] = (p.items[w.id] || 0) + 1;
+      this.flash = { text: "Bought a " + ITEM_BY_ID[w.id].name + "!  (" + p.items[w.id] + " carried)", t: 1600 };
+    } else if (w.type === "skill") {
       p.boughtSkills.push(w.id);
       this.flash = { text: "Learned " + SKILL_BY_ID[w.id].name + "!", t: 1600 };
     } else {
@@ -883,6 +949,7 @@ class Game {
         if (mine && this.loadGame(mine.id)) {
           const p = this.player;
           p.hp = p.maxhp; p.mp = p.maxmp;
+          for (const m of p.party) { m.hp = m.maxhp; m.mp = m.maxmp; }   // the whole party revives
           this.beginTransition("overworld");
         } else { this.newGame(); this.titleSel = 0; this.beginTransition("title"); }
       }
@@ -925,6 +992,7 @@ class Game {
       gold: p.gold, skills: p.skills.slice(), boughtSkills: p.boughtSkills.slice(),
       party: p.party.map(m => ({ ...m })),
       cards: { ...(p.cards || {}) },
+      items: { ...(p.items || {}) },
       ach: { ...this.ach },                            // this run's earned achievements
       equipOwned: p.equipOwned.slice(), equip: { ...p.equip },
       chestsOpened: Object.fromEntries(Object.keys(this.areas)
@@ -958,6 +1026,7 @@ class Game {
     });
     p.boughtSkills = (data.boughtSkills || []).slice();
     p.cards = { ...(data.cards || {}) };
+    p.items = { ...(data.items || {}) };
     p.party = (data.party || []).map(m => {
       const lv = (data.lv || p.lv || 1);
       return {
@@ -966,6 +1035,7 @@ class Game {
         ...m,
         equip: { weapon: null, armor: null, ...(m.equip || {}) },
         skills: Array.isArray(m.skills) ? m.skills.slice() : [],
+        healSlot: m.healSlot === undefined ? "heal" : m.healSlot,   // older saves: start with Healing
       };
     });
     if (data.equipOwned) p.equipOwned = data.equipOwned.slice();
@@ -1022,6 +1092,7 @@ class Game {
     if (!(p.def > 0)) p.def = eb.def;
     if (!(p.hp > 0)) { p.hp = p.maxhp; p.mp = p.maxmp; }
     this.introShown = true;
+    this.portalArmed = false;                             // a save made beside a door doesn't fire it
     return true;
   }
 
@@ -1129,7 +1200,7 @@ class Game {
       if (!this.blockedAt(nx, p.y)) p.x = nx;
       if (!this.blockedAt(p.x, ny)) p.y = ny;
       // a living boss holds its ground: no slipping past it to the exit behind
-      const boss = this.enemies.find(e => e.alive && ENEMY_TYPES[e.type].boss);
+      const boss = this.enemies.find(e => e.alive && ENEMY_TYPES[e.type].guardsEast);
       if (boss && p.x > boss.x - TILE * 2) p.x = boss.x - TILE * 2;
 
       p.animT += dt;
@@ -1207,10 +1278,20 @@ class Game {
     return (w._safe = pts);
   }
 
+  /* the door whose 3×3 trigger zone covers tile (tx,ty), if it's usable right now */
+  portalAt(tx, ty) {
+    const w = this.world;
+    for (const d of (w.portals || [])) {
+      if (d.needsAlly && !this.hasAlly()) continue;  // sealed until Elara joins
+      if (d.gate && !w._gateOpen) continue;          // Koro's north gate: shut until the mercs are beaten
+      if (Math.abs(tx - d.tx) <= 1 && Math.abs(ty - d.ty) <= 1) return d;
+    }
+    return null;
+  }
   /* would standing at (px,py) trigger a door or map-edge exit in this area? */
   isWayOut(px, py) {
     const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE), w = this.world;
-    if ((w.portals || []).some(d => d.tx === tx && d.ty === ty)) return true;
+    if (this.portalAt(tx, ty)) return true;
     return (w.exits || []).some(ex => ty >= ex.ty0 && ty <= ex.ty1 && (ex.side === "east" ? tx >= MAP_W - 2 : tx <= 1));
   }
 
@@ -1226,14 +1307,14 @@ class Game {
     return false;
   }
 
-  /* step onto a house door tile -> fade into / out of the interior */
+  /* step within a tile of a door -> fade into / out of the interior. A door only
+     arms once the hero has stood outside every door zone, so arriving next to the
+     door you came through doesn't bounce you straight back. */
   checkPortals() {
     if (this.transition || this.portalCD > 0) return false;
-    const p = this.player, tx = Math.floor(p.x / TILE), ty = Math.floor(p.y / TILE);
-    for (const d of (this.world.portals || [])) {
-      if (d.needsAlly && !this.hasAlly()) continue;  // sealed until Elara joins
-      if (tx === d.tx && ty === d.ty) { this.goToArea(d.to, d.entry, false); return true; }
-    }
+    const p = this.player, d = this.portalAt(Math.floor(p.x / TILE), Math.floor(p.y / TILE));
+    if (!this.portalArmed) { if (!d) this.portalArmed = true; return false; }
+    if (d) { this.goToArea(d.to, d.entry, false); return true; }
     return false;
   }
 
@@ -1243,16 +1324,15 @@ class Game {
       if (!e.alive) continue;
       const cfg = ENEMY_TYPES[e.type];
       const d = Math.hypot(p.x - e.x, p.y - (e.y - TILE / 2));
-      if (cfg.boss) {                                 // the troll: gated by level
-        // it guards the whole width of its lair: stepping up to its line counts as approaching
-        const atLine = p.x >= e.x - TILE * 2.2;
-        if ((d < TILE * 2.6 || atLine) && !(this.bossTalkCD > 0)) {
+      if (cfg.boss) {                                 // bosses: gated by level, and they ask first
+        // the troll guards the whole width of its lair: stepping up to its line counts as approaching
+        const atLine = cfg.guardsEast && p.x >= e.x - TILE * 2.2;
+        const near = d < TILE * 2.6 || atLine;
+        if (!near) this.bossDeclined = false;          // stepped away: the next approach asks again
+        if (near && !this.bossDeclined && !(this.bossTalkCD > 0)) {
           this.bossTalkCD = 5000;
-          if (this.player.lv < 4) {                   // too weak — only a warning
-            this.dialogue = { name: this.player.name, page: 0, lines: [
-              ["A monstrous troll fills the lair,", "club dragging across the stone.", "It hasn't noticed me... yet."],
-              ["I'm no match for it now.", "Best slip back the way I came."],
-            ]};
+          if (this.player.lv < (cfg.minLv || 1)) {   // too weak — only a warning
+            this.dialogue = { name: this.player.name, page: 0, lines: cfg.warn || [["I'm no match for that. Not yet."]] };
           } else {                                    // ready — offer the fight
             this.prompt = { sel: 0, target: e, text: "Are you sure you want to start the fight?" };
           }
@@ -1270,7 +1350,7 @@ class Game {
     const pr = this.prompt; this.prompt = null;
     if (pr.onYes || pr.onNo) { if (yes) { if (pr.onYes) pr.onYes(); } else if (pr.onNo) pr.onNo(); return; }
     const target = pr.target;
-    if (!yes) { this.bossTalkCD = 1200; return; }     // back off; re-ask shortly
+    if (!yes) { this.bossDeclined = true; return; }   // not until the hero leaves and comes back
     this.encounter = { phase: "roar", t: 0, target };
     target.anim = "alert"; target.animT = 0; this.audio.play("encounter");
   }
@@ -1286,8 +1366,9 @@ class Game {
     const e = (this.world.entries && this.world.entries[side]) || this.world.spawn;
     this.player.x = e.tx * TILE + TILE / 2;
     this.player.y = e.ty * TILE + TILE / 2;
-    this.encounter = null; this.dialogue = null; this.shop = null; this.cardshop = null; this.encounterCD = 1200; this.bossTalkCD = 0;
+    this.encounter = null; this.dialogue = null; this.shop = null; this.cardshop = null; this.encounterCD = 1200; this.bossTalkCD = 0; this.bossDeclined = false;
     this.portalCD = 600;     // brief grace so we don't instantly re-trigger the door we arrived on
+    this.portalArmed = false; // ...and doors stay off until the hero steps clear of their zones
     if (id === "koro" && this.stats && !(this.stats.visited || {}).koro) {
       this.queuedDialogue = { name: this.player.name, page: 0, lines: [   // first steps into town
         ["The Town of Koro.", "Civilization, at last."],
@@ -1340,8 +1421,9 @@ class Game {
     const foe = this.battle && this.battle.target && this.battle.target.type;
     const mercScene = this.cutscene && this.cutscene.type === "merc";
     let track;
+    const bossFight = this.battle && this.battle.cfg && this.battle.cfg.boss;
     if (s === "gameover") track = "death";
-    else if (s === "battle") track = foe === "troll" ? "troll" : foe === "mercenary" ? "merc" : "battle";
+    else if (s === "battle") track = bossFight ? "troll" : foe === "mercenary" ? "merc" : "battle";
     else if (s === "overworld") track = mercScene ? "merc"
       : area.startsWith("koro") ? "koro"
       : area === "worldmap" || area === "arena" ? "road"

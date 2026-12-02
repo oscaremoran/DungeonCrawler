@@ -255,7 +255,7 @@ function buildKoro() {
   // the way north until the inn mercenaries are dealt with (see openKoroGate).
   ground[iy0][cx] = G_DIRT; blocked[iy0][cx] = false;
   r.objects = r.objects.filter(o => !(o.kind === "cliff" && o.tx === cx && o.ty === iy0));
-  r.portals.push({ tx: cx, ty: iy0, to: "worldmap", entry: "from_koro" });
+  r.portals.push({ tx: cx, ty: iy0, to: "worldmap", entry: "from_koro", gate: true });   // shut until _gateOpen
   r.gate = { tx: cx, ty: iy0 };
   r.entries.from_worldmap = { tx: cx, ty: iy0 + 1 };
   r.npcs.push({ tx: cx, ty: iy0, name: "GATE GUARD", sprite: "npc_keeper", portrait: "npc_keeper", gateGuard: true });
@@ -362,7 +362,6 @@ function buildWorldMap() {
   // Door tile = (atx+1, aty+2); the hero returns to the tile just below it.
   const atx = 33, aty = 20;
   placeObj(r, "house_purple", atx, aty);
-  r.objects[r.objects.length - 1].noCrest = true;     // arena, not the Collector's house — no skull crest
   const adx = atx + 1, ady = aty + 2;
   for (const o of r.objects) if (o.tx === adx && o.ty === ady && o.kind !== "house_purple") o._gone = true;
   r.objects = r.objects.filter(o => !o._gone);
@@ -404,6 +403,12 @@ function buildXalkorr() {
     for (const x of [1, MAP_W - 2])
       placeObj(r, wallProps[(rng() * wallProps.length) | 0], x, y);
   }
+  // the props stand every other tile, so seal the whole two-tile border (bar the
+  // south gate gap) or the hero slips between them and walks around outside the wall
+  for (let y = 0; y < MAP_H; y++)
+    for (let x = 0; x < MAP_W; x++)
+      if ((x <= 1 || x >= MAP_W - 2 || y <= 1 || y >= MAP_H - 2) && !(y >= MAP_H - 2 && Math.abs(x - cx) <= 2))
+        blocked[y][x] = true;
 
   // the great bone gate straddling the south entrance — its pillars block, but
   // the archway itself stays walkable so the hero can pass beneath it
@@ -508,6 +513,14 @@ function buildKoroInterior(opt) {
   if (opt.shop) {
     placeObj(r, "crate", cx - 3, iy0 + 3);          // a counter of crates
     placeObj(r, "crate", cx + 3, iy0 + 3);
+    if (opt.backRoom) {
+      // a doorway in the top wall, off to the side of the counter, into the back room
+      const bx = ix1 - 3;
+      ground[iy0][bx] = floor; blocked[iy0][bx] = false;
+      r.objects = r.objects.filter(o => !(o.kind === "cliff" && o.tx === bx && o.ty === iy0));
+      r.portals.push({ tx: bx, ty: iy0, to: opt.backRoom, entry: "in" });
+      r.entries.from_back = { tx: bx, ty: iy0 + 2 };
+    }
     r.npcs.push({ tx: cx, ty: iy0 + 3, name: SHOPS[opt.shop].keeper, shop: opt.shop, sprite: "npc_keeper" });
     blocked[iy0 + 3][cx] = true;                    // the keeper blocks their spot
   }
@@ -519,6 +532,13 @@ function buildKoroInterior(opt) {
     placeObj(r, "crate", cx + 4, iy0 + 3);
     r.npcs.push({ tx: cx, ty: iy0 + 3, name: "FENWICK", cards: true, sprite: "npc_keeper", portrait: "npc_keeper" });
     blocked[iy0 + 3][cx] = true;
+  }
+
+  if (opt.boss) {
+    // a bare training hall: weapon crates along the walls, the champion waiting at the head of it
+    for (const [x, y] of [[ix0 + 1, iy0 + 1], [ix0 + 2, iy0 + 1], [ix1 - 1, iy0 + 1], [ix1 - 2, iy0 + 1],
+                          [ix0 + 1, iy1 - 1], [ix1 - 1, iy1 - 1]]) placeObj(r, "crate", x, y);
+    r.enemyDefs = [{ id: 0, type: opt.boss, tx: cx, ty: iy0 + 3 }];
   }
 
   if (opt.arena) {

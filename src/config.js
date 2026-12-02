@@ -94,8 +94,8 @@ for (const s of ["peleth_down_0", "peleth_down_1", "peleth_down_2", "peleth_up_0
 
 /* learnable skills (drag into slots; cost MP in battle) */
 const SKILLS = [
-  { id: "heal",   name: "Healing",        unlock: 3, mp: 2, icon: "skill_heal",   kind: "heal",   power: 32, desc: "Restore HP to the hero." },
-  { id: "mend",   name: "Mend",           shop: true, mp: 1, icon: "skill_mend",   kind: "heal",   power: 18, desc: "Restore a little HP." },
+  { id: "heal",   name: "Healing",        unlock: 3, mp: 2, icon: "skill_heal",   kind: "heal",   power: 20, pct: 0.30, desc: "Heal any ally (revives the fallen)." },
+  { id: "mend",   name: "Mend",           shop: true, mp: 1, icon: "skill_mend",   kind: "heal",   power: 10, pct: 0.15, desc: "Heal any ally a little (revives)." },
   { id: "ember",  name: "Ember",          shop: true, mp: 3, icon: "skill_ember",  kind: "fire",   power: 1.2, desc: "A quick burst of flame." },
   { id: "fire",   name: "Flaming Sword",  unlock: 4, mp: 5, icon: "skill_fire",   kind: "fire",   power: 1.7, desc: "Fire damage to one foe." },
   { id: "inferno", name: "Inferno",       shop: true, mp: 9, icon: "skill_inferno", kind: "fire",  power: 2.6, desc: "A roaring blaze engulfs one foe." },
@@ -103,7 +103,32 @@ const SKILLS = [
   { id: "bolt",   name: "Lightning Bolt", unlock: 9, mp: 8, icon: "skill_bolt",   kind: "bolt",   power: 2.3, desc: "Heavy lightning damage to one foe." },
   { id: "shield", name: "Blue Shield",    unlock: 6, mp: 4, icon: "skill_shield", kind: "shield", power: 0,   desc: "Sharply raise defense for a turn." },
 ];
-const SKILL_BY_ID = Object.fromEntries(SKILLS.map(s => [s.id, s]));
+/* Elara is the party's healer. HEALER_KIT lists the heals she knows by her own
+   level (Healing from the start, Sanctuary at LV 5); she has one extra green slot
+   that only takes healing spells, and every heal she casts is HEALER_BONUS×
+   stronger. HEALER_SKILLS aren't in SKILLS, so the hero and the shops never see them. */
+const HEALER_SKILLS = [
+  { id: "sanctuary", name: "Sanctuary", unlock: 5, mp: 9, icon: "skill_mend", kind: "healall", power: 12, pct: 0.20,
+    desc: "Heal the whole party (revives the fallen)." },
+];
+const HEALER_KIT = [{ id: "heal", unlock: 1 }, { id: "sanctuary", unlock: 5 }];
+const HEALER_BONUS = 1.5;
+const SKILL_BY_ID = Object.fromEntries([...SKILLS, ...HEALER_SKILLS].map(s => [s.id, s]));
+
+const isHealSkill = id => !!SKILL_BY_ID[id] && (SKILL_BY_ID[id].kind === "heal" || SKILL_BY_ID[id].kind === "healall");
+
+/* consumable items, carried as player.items = { id: count }. `restores` is the
+   pool refilled: a flat amount plus a share of the drinker's max. */
+const ITEMS = [
+  { id: "hpotion", name: "Health Potion", restores: "hp", power: 25, pct: 0.30, desc: "Restores HP to one ally." },
+  { id: "mpotion", name: "Magic Potion",  restores: "mp", power: 6,  pct: 0.30, desc: "Restores MP to one ally." },
+];
+const ITEM_BY_ID = Object.fromEntries(ITEMS.map(i => [i.id, i]));
+const itemAmount = (it, max) => Math.round(it.power + max * it.pct);
+/* HP a heal skill restores: a flat base plus a share of the target's max HP,
+   so healing keeps pace as the party grows (Healing: 29 HP at LV 1, ~45 at LV 10) */
+const WEAK_MULT = 1.5;   // damage multiplier when a skill hits an enemy's weakness ("fire" | "bolt")
+const healAmount = (sk, maxhp) => Math.round(sk.power + maxhp * (sk.pct || 0));
 const skillSlots = lv => Math.floor(lv / 3);
 
 /* equippable gear — one item per slot may be worn; bonuses add to base stats */
@@ -157,7 +182,7 @@ const ENEMY_TYPES = {
     battle: { idle: "gob_idle", attack: "gob_attack", hurt: "gob_hurt", death: "gob_die", h: 0.26, flip: false },
   },
   wolf: {
-    name: "Giant Wolf", hp: 190, atk: 20, def: 7, exp: 36, gold: 38,
+    name: "Giant Wolf", hp: 190, atk: 20, def: 7, exp: 36, gold: 38, weak: "bolt",
     intro: "A Giant Wolf bares its fangs and lunges!",
     skillMeter: 18,            // aggressive — charges its skill fast
     skills: [
@@ -173,6 +198,12 @@ const ENEMY_TYPES = {
     skillMeter: 53,                                   // fires its skills 2/3 as often
     comboPunish: true,                                // 4 hero Attacks in a row -> Boulder Throw + Frenzy
     bossTitle: "Warden of Greenwood Forest",          // epithet shown above the boss name banner
+    guardsEast: true,                                 // bars its lair's whole width: no slipping past to the east
+    minLv: 4,                                         // below this the hero only looks, then backs off
+    warn: [["A monstrous troll fills the lair,", "club dragging across the stone.", "It hasn't noticed me... yet."],
+           ["I'm no match for it now.", "Best slip back the way I came."]],
+    outro: [["A Troll? Koro must be in dire trouble", "if a Troll has reached this close to the city."],
+            ["Koro can't be far now.", "I'll rest within its walls."]],
     skills: [
       { name: "Boulder Throw", kind: "hit", power: 1.7 },
       { name: "Enrage", kind: "buff", buff: 1.2 },
@@ -194,7 +225,7 @@ const ENEMY_TYPES = {
   },
   // --- the bone legion of Xal'Korr ---
   skeleton_warrior: {
-    name: "Skeleton Warrior", hp: 120, atk: 25, def: 15, exp: 78, gold: 55,
+    name: "Skeleton Warrior", hp: 120, atk: 25, def: 15, exp: 78, gold: 55, weak: "fire",
     intro: "A Skeleton Warrior rattles forward, sword raised!",
     skillMeter: 26,
     skills: [
@@ -206,7 +237,7 @@ const ENEMY_TYPES = {
     battle: { idle: "skw_idle", attack: "skw_attack", hurt: "skw_hurt", death: "skw_death", h: 0.25, flip: true, smooth: true },
   },
   skeleton_archer: {
-    name: "Skeleton Archer", hp: 88, atk: 27, def: 9, exp: 76, gold: 60,
+    name: "Skeleton Archer", hp: 88, atk: 27, def: 9, exp: 76, gold: 60, weak: "fire",
     intro: "A Skeleton Archer nocks an arrow of bone!",
     skillMeter: 22,
     skills: [
@@ -217,7 +248,7 @@ const ENEMY_TYPES = {
     battle: { idle: "ska_idle", attack: "ska_shoot", hurt: "ska_hurt", death: "ska_death", h: 0.25, flip: true, smooth: true },
   },
   skeleton_mage: {
-    name: "Skeleton Mage", hp: 150, atk: 28, def: 13, exp: 92, gold: 75,
+    name: "Skeleton Mage", hp: 150, atk: 28, def: 13, exp: 92, gold: 75, weak: "fire",
     intro: "A Skeleton Mage levels its glowing staff!",
     skillMeter: 14,                                   // charges fast — casts constantly
     // a deep spellbook: the meter fires a random one each time it fills
@@ -260,8 +291,10 @@ const SHOPS = {
   // skill outright (added to boughtSkills, so it's usable before its level gate).
   skill: {
     title: "Skill Shop", keeper: "MIRA",
-    greeting: ["Spells bound in vellum and wax.", "Every book a new trick. Which calls to you?"],
+    greeting: ["Spells bound in vellum and wax,", "and potions brewed fresh. What calls to you?"],
     wares: [
+      { type: "item",  id: "hpotion", price: 40 },
+      { type: "item",  id: "mpotion", price: 60 },
       { type: "skill", id: "mend",    price: 60 },
       { type: "skill", id: "ember",   price: 80 },
       { type: "skill", id: "jolt",    price: 150 },
@@ -336,7 +369,7 @@ const AREA_NAME = "Greenwood Forest";
 const AREA_NAMES = {
   forest: "Greenwood Forest", room2: "Goblin Warren", room3: "Troll's Lair",
   koro: "Town of Koro", koro_def: "Koro · Defense Store", koro_off: "Koro · Offense Store",
-  koro_skill: "Koro · Skill Shop", koro_inn: "Dragon Den Inn", koro_cards: "Koro · Card Collector",
+  koro_skill: "Koro · Skill Shop", koro_inn: "Dragon Den Inn", koro_back: "Koro · Back Room", koro_cards: "Koro · Card Collector",
   arena: "Combat Arena", worldmap: "Northern Road", xalkorr: "Xal'Korr",
 };
 const areaName = id => AREA_NAMES[id] || id || "?";
@@ -347,10 +380,10 @@ const SAVE_CAP = 30;
 /* per-run stat counters (shown on the You Died screen, power achievements) */
 const freshRunStats = () => ({ kills: 0, dmgDealt: 0, skillUses: {}, lastKiller: null, byType: {}, chests: 0, visited: {}, arenaWins: 0 });
 
-const MAIN_MENU = ["Skills", "Equip", "Status", "Bestiary", "Achievements", "Quests", "Save"];
+const MAIN_MENU = ["Items", "Skills", "Equip", "Status", "Bestiary", "Achievements", "Quests", "Save"];
 
-/* Achievements — earned once and kept forever (a global localStorage trophy
- * case, independent of any save slot). `test(g)` is run against live game state
+/* Achievements — earned once per playthrough: the trophy case (game.ach) is
+ * reset on New Game and stored in each save. `test(g)` is run against live game state
  * each tick; the first time it returns true the achievement unlocks with a toast.
  * `icon` is the badge shown when earned; locked rows show a padlock instead. */
 const ACHIEVEMENTS = [

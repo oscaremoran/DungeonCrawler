@@ -46,8 +46,20 @@ class GameAudio {
   }
   toggleMute() {
     this.muted = !this.muted;
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.9;
+    this._applyVolume();
     return this.muted;
+  }
+  /* another tab is in front: go silent (and pause the clock, so the music picks
+     up where it left off) without touching the player's own N mute setting */
+  setBackground(on) {
+    this.background = !!on;
+    this._applyVolume();
+    if (!this.ctx) return;
+    if (on && this.ctx.state === "running") this.ctx.suspend();
+    else if (!on && this.ctx.state === "suspended") this.ctx.resume();
+  }
+  _applyVolume() {
+    if (this.master) this.master.gain.value = (this.muted || this.background) ? 0 : 0.9;
   }
 
   midi(m) { return 440 * Math.pow(2, (m - 69) / 12); }

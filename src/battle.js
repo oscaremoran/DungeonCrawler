@@ -21,12 +21,13 @@ Object.assign(Game.prototype, {
         mp: am.mp ?? (am.maxmp ?? 0), maxmp: am.maxmp ?? 0,
         atk: this.atkTotalFor(am), def: this.defTotalFor(am),
         skills: Array.isArray(am.skills) ? am.skills.slice() : [],
+        healSlot: am.healSlot === undefined ? "heal" : am.healSlot,
         hurtT: 0, ko: false, lunge: 0,
       } : null,
-      heroCmds: ["Attack", "Skill", "Defend", "Run"],
-      allyCmds: ["Attack", "Skill", "Defend", "Run"],
+      heroCmds: ["Attack", "Skill", "Item", "Defend", "Run"],
+      allyCmds: ["Attack", "Skill", "Item", "Defend", "Run"],
       actor: "hero",
-      cmds: ["Attack", "Skill", "Defend", "Run"], sel: 0,
+      cmds: ["Attack", "Skill", "Item", "Defend", "Run"], sel: 0,
       phase: "intro", step: "", timer: 1100, msg: cfg.intro,
       heroKO: false,
       heroLunge: 0, eLunge: 0, heroHurt: 0, allyLunge: 0, enemySkill: null, skillFlash: null,
@@ -48,10 +49,39 @@ Object.assign(Game.prototype, {
   },
 
   /* critical-hit chance (as a fraction): the hero/ally crit at LV%, the enemy at
-   * (maxHP / 20)% — so tougher foes land crits more often. */
+   * (maxHP / 20)% — so tougher foes land crits more often — capped at 10%, or the
+   * big arena foes (20%+) turn fights into coin flips. */
   critChance(side) {
     if (side === "player") return Math.max(0, this.player.lv) / 100;
-    return Math.max(0, (this.battle.enemy.maxhp / 20)) / 100;
+    return Math.min(0.10, Math.max(0, this.battle.enemy.maxhp / 20) / 100);
+  },
+  /* resolve a heal skill on its chosen target ("hero" | "ally"); healing a
+     knocked-out character brings them back into the fight */
+  applyHeal(sk) {
+    const b = this.battle;
+    const bonus = b.actor === "ally" ? HEALER_BONUS : 1;   // Elara is the party's healer
+    if (sk.kind === "healall") {                     // Sanctuary: everyone standing or fallen
+      const names = [];
+      for (const who of b.ally ? ["hero", "ally"] : ["hero"]) {
+        const got = this.healOne(who, Math.round(healAmount(sk, (who === "ally" ? b.ally : this.player).maxhp) * bonus));
+        names.push((who === "ally" ? b.ally : this.player).name + " +" + got);
+      }
+      this.battleMsg(sk.name + " washes over the party!  (" + names.join(", ") + ")");
+      return;
+    }
+    const who = b.healTarget || (b.actor === "ally" ? "ally" : "hero");
+    const t = who === "ally" ? b.ally : this.player, wasDown = who === "ally" ? b.ally.ko : b.heroKO;
+    const heal = this.healOne(who, Math.round(healAmount(sk, t.maxhp) * bonus));
+    this.battleMsg(wasDown ? t.name + " is back on their feet!  (+" + heal + " HP)" : t.name + " restores " + heal + " HP!");
+  },
+  /* restore up to `amt` HP to "hero" | "ally" (reviving them if down); returns HP gained */
+  healOne(who, amt) {
+    const b = this.battle, t = who === "ally" ? b.ally : this.player;
+    const hp = Math.max(0, t.hp), heal = Math.min(amt, t.maxhp - hp);
+    t.hp = hp + heal;
+    if (t.hp > 0) { if (who === "ally") b.ally.ko = false; else b.heroKO = false; }
+    this.addFloat(who, "+" + heal, "#9cf0a0");
+    return heal;
   },
   /* roll for a crit and, on success, scale the damage: hero/ally 3x–5x, enemy 2x–4x.
    * returns { dmg, crit }. */
@@ -112,7 +142,7 @@ Object.assign(Game.prototype, {
       e.atk = Math.round(e.atk * (sk.buff || 1.3));
       this.battleMsg(nm + " works into a frenzy — its attack rises!");
     } else if (sk.kind === "double") {
-      this.enemyHit("hero", e.atk, false, sk.power || 1);
+      if (!b.heroKO) this.enemyHit("hero", e.atk, false, sk.power || 1);   // don't pile onto a downed hero
       if (b.ally && !b.ally.ko) this.enemyHit("ally", e.atk, false, sk.power || 1);
       this.battleMsg(nm + "'s " + sk.name + " tears through the party!");
     } else { // "hit" — a heavy single-target strike
@@ -152,8 +182,8 @@ Object.assign(Game.prototype, {
       am.exp += exp;
       while (am.exp >= am.expNext) {
         am.exp -= am.expNext; am.lv++; am.expNext += 12;
-        am.maxhp += 5; am.maxmp += 2; am.atk += 2; am.def += 1;
-        gains.hp += 5; gains.mp += 2; gains.atk += 2; gains.def += 1;
+        am.maxhp += 5; am.maxmp += 3; am.atk += 1; am.def += 1;     // healer: MP over muscle
+        gains.hp += 5; gains.mp += 3; gains.atk += 1; gains.def += 1;
       }
       if (am.lv > fromLv) {
         am.hp = am.maxhp; am.mp = am.maxmp;            // level-up fully restores (and revives) her
@@ -164,7 +194,8 @@ Object.assign(Game.prototype, {
           b.ally.atk = this.atkTotalFor(am); b.ally.def = this.defTotalFor(am);
         }
         const totals = { hp: am.maxhp, mp: am.maxmp, atk: am.atk, def: am.def };
-        levelups.push({ name: am.name, fromLv, toLv: am.lv, gains, totals, newSkills: [] });
+        const learned = HEALER_KIT.filter(k => k.unlock > fromLv && k.unlock <= am.lv).map(k => SKILL_BY_ID[k.id].name);
+        levelups.push({ name: am.name, fromLv, toLv: am.lv, gains, totals, newSkills: learned });
       }
     }
 
@@ -216,6 +247,9 @@ Object.assign(Game.prototype, {
     } else if (allyUp) {
       b.actor = "ally"; b.cmds = b.allyCmds.slice();
       b.sel = 0; b.phase = "menu"; b.msg = ""; b.allyDefending = false;
+    } else if (b.target && b.target.arena) {           // the pit never kills: the bout is simply lost
+      b.phase = "lose"; b.msg = this.player.name + " is beaten — the bout is over.  (ENTER)";
+      this.audio.play("cancel");
     } else {
       this.stats.lastKiller = b.enemy.name;
       b.phase = "lose"; b.msg = this.player.name + " has fallen...  (ENTER)";
@@ -235,6 +269,16 @@ Object.assign(Game.prototype, {
     }
     if (result !== "lose" && this.player.hp <= 0) this.player.hp = 1;  // a downed hero comes to after the fight
     this.battle = null; this.encounterCD = 1700;
+    if (result === "lose" && tgt && tgt.arena) {      // arena loss: patched up in full, no game over
+      const p = this.player;
+      p.hp = p.maxhp; p.mp = p.maxmp;
+      for (const m of p.party) { m.hp = m.maxhp; m.mp = m.maxmp; }
+      this.state = "overworld"; this.exiting = false; this.exitTo = null; this.fade = 1;
+      this.dialogue = { name: "ARENA MASTER", page: 0, portrait: "npc_keeper", lines: [
+        ["Ha! The pit's not done with you yet.", "My people dragged you out and patched you up —", "you're good as new. Come back when you're ready."],
+      ]};
+      return;
+    }
     if (result === "lose") {                          // -> You Died screen with run stats
       this.beginGameOver();
       return;
@@ -259,6 +303,22 @@ Object.assign(Game.prototype, {
       ]};
       return;
     }
+    if (result === "flee" && tgt && tgt.alive) {
+      // the foe calms down (otherwise it stays frozen in its alert pose and never
+      // roams again) and rests a moment; the hero backs off so the fight doesn't
+      // restart the instant the encounter cooldown runs out
+      tgt.anim = "idle"; tgt.animT = 0;
+      if (tgt.wander) { tgt.wander.moving = false; tgt.wander.wait = 3000; }
+      const boss = ENEMY_TYPES[tgt.type].boss;
+      if (boss) this.bossTalkCD = 5000;
+      const p = this.player, d = TILE * 2.2;
+      const dirs = boss ? [[-d, 0], [-d * 2, 0]] : [[0, d], [0, -d], [-d, 0], [d, 0]];
+      for (const [dx, dy] of dirs) {
+        const nx = p.x + dx, ny = p.y + dy;
+        if (!this.blockedAt(nx, ny) && !this.isWayOut(nx, ny)) { p.x = nx; p.y = ny; break; }
+      }
+      if (p.party.length) this.seedTrail();
+    }
     if (result === "win" && tgt) {
       tgt.alive = false;                              // slain
       this.applyEnemyFootprints();                    // e.g. the troll's bulk no longer blocks the lair
@@ -275,7 +335,7 @@ Object.assign(Game.prototype, {
           ]};
         }};
       }
-      if (ENEMY_TYPES[tgt.type].boss) this.queueBossOutro();   // stay in the lair; the road east is open
+      if (ENEMY_TYPES[tgt.type].boss) this.queueBossOutro(tgt.type);   // the hero says the boss's outro lines
       else {
         // back away from where it stood: the first of down / up / left / right that
         // lands on open ground and not on a doorway or exit (which would whisk the
@@ -294,18 +354,26 @@ Object.assign(Game.prototype, {
     this.showQueuedDialogue();
   },
 
-  /* troll defeated: hero speaks -> fade to black -> arrive in Koro -> speak again */
-  /* troll defeated: the hero speaks once back in the lair (shown as the battle
-     fades out, like any other fight). The way east to Koro is now open; the
-     arrival lines play when the hero first walks into town (see enterArea). */
-  queueBossOutro() {
-    this.queuedDialogue = {
-      name: this.player.name, page: 0,
-      lines: [
-        ["A Troll? Koro must be in dire trouble", "if a Troll has reached this close to the city."],
-        ["Koro can't be far now.", "I'll rest within its walls."],
-      ],
-    };
+  /* a boss is down: the hero says its outro lines (from the boss's config) once
+     the battle fades back to the room it was fought in */
+  queueBossOutro(type) {
+    const lines = ENEMY_TYPES[type].outro;
+    if (lines) this.queuedDialogue = { name: this.player.name, page: 0, lines };
+  },
+
+  /* an attack skill lands: (atk × power + base) − def, ±2, then ×WEAK_MULT if it
+     hits the foe's weakness (skeletons: fire, wolves: lightning), then a crit roll */
+  skillDamage(sk, atk) {
+    const b = this.battle;
+    let dmg = Math.max(1, Math.round(atk * sk.power + (sk.kind === "bolt" ? 10 : 6)) - b.enemy.def + (Math.floor(Math.random() * 5) - 2));
+    const weak = b.cfg.weak && b.cfg.weak === sk.kind;
+    if (weak) dmg = Math.round(dmg * WEAK_MULT);
+    const c = this.applyCrit(dmg, "player"); dmg = c.dmg;
+    b.enemy.hp = Math.max(0, b.enemy.hp - dmg); b.enemy.hurtT = 420;
+    this.stats.dmgDealt += dmg; b.enemy.meter += dmg;   // taking hits charges its skill meter
+    this.addFloat("enemy", dmg, c.crit ? "#ffd24a" : (sk.kind === "fire" ? "#ffb24a" : "#9fd8ff"));
+    if (weak) b.floats.push({ who: "enemy", text: "WEAK!", color: "#ff6a3a", t: 1100, dy: -38 });
+    this.battleMsg((weak ? "Effective!  " : "") + (c.crit ? sk.name + " CRITICALS for " + dmg + "!" : sk.name + " hits for " + dmg + "!"));
   },
 
   battleKey(key) {
@@ -336,6 +404,15 @@ Object.assign(Game.prototype, {
       else if (enter) this.confirmSub();
       return;
     }
+    if (b.phase === "target") {                       // choosing who a heal lands on
+      if (key === "escape") { b.phase = "submenu"; b.tgt = null; this.audio.play("cancel"); }
+      else if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(key)) { b.tgt.sel ^= 1; this.audio.play("move"); }
+      else if (enter) {
+        const who = b.tgt.sel === 0 ? "hero" : "ally";
+        if (b.tgt.item) this.useItem(b.tgt.item, who); else this.castSkill(b.tgt.sk, who);
+      }
+      return;
+    }
     if (b.phase !== "menu") return;
     const n = b.cmds.length;
     if (key === "arrowup" || key === "w") { b.sel = (b.sel + n - 1) % n; this.audio.play("move"); }
@@ -364,10 +441,15 @@ Object.assign(Game.prototype, {
       }
     }
     else if (cmd === "Skill") {
-      const src = ally ? b.ally.skills : this.player.skills;
-      const eq = (src || []).filter(Boolean);
+      const src = ally ? [b.ally.healSlot, ...(b.ally.skills || [])] : this.player.skills;
+      const eq = [...new Set((src || []).filter(Boolean))];   // Elara: her heal slot first, then her slots
       if (!eq.length) { this.battleMsg("No skills equipped! (set them in menu after battle)"); return; }
       b.phase = "submenu"; b.sub = { type: "skill", sel: 0, list: eq };
+    }
+    else if (cmd === "Item") {
+      const have = ITEMS.filter(it => (this.player.items[it.id] || 0) > 0).map(it => it.id);
+      if (!have.length) { this.battleMsg("No items! (buy potions at the Skill Shop in Koro)"); return; }
+      b.phase = "submenu"; b.sub = { type: "item", sel: 0, list: have };
     }
     else if (cmd === "Run") {
       // the inn ambush is a story fight: fleeing it would leave the north gate shut for good
@@ -381,13 +463,60 @@ Object.assign(Game.prototype, {
   confirmSub() {
     const b = this.battle, p = this.player;
     const ally = b.actor === "ally";
-    const after = () => ally ? this.afterAllyAction() : this.afterHeroAction();
-
-    // skill
+    if (b.sub.type === "item") {                      // a potion: pick who drinks it
+      const id = b.sub.list[b.sub.sel];
+      if (b.ally) { b.phase = "target"; b.tgt = { item: id, sel: this.neediest(ITEM_BY_ID[id].restores) }; this.audio.play("move"); }
+      else this.useItem(id, "hero");
+      return;
+    }
     const sk = SKILL_BY_ID[b.sub.list[b.sub.sel]];
     const caster = ally ? b.ally : p;
     if (caster.mp < sk.mp) { this.battleMsg("Not enough MP for " + sk.name + "!"); return; }
-    caster.mp -= sk.mp; b.sub = null; b.skill = sk;
+    // a heal with two people in the fight: pick who receives it (the caster by default)
+    if (sk.kind === "healall") { this.castSkill(sk, "all"); return; }   // Sanctuary needs no target
+    if (sk.kind === "heal" && b.ally) {
+      b.phase = "target"; b.tgt = { sk, sel: this.neediest("hp") }; this.audio.play("move");
+      return;
+    }
+    this.castSkill(sk, ally ? "ally" : "hero");
+  },
+
+  /* drink a potion in battle: takes the actor's turn. Potions can't wake the fallen
+     (that's a healer's job — Elara's heals revive). */
+  useItem(id, who) {
+    const b = this.battle, p = this.player, it = ITEM_BY_ID[id];
+    const t = who === "ally" ? b.ally : p, down = who === "ally" ? b.ally.ko : b.heroKO;
+    if (down) { this.battleMsg(t.name + " is down — a potion won't help. Heal them!"); this.audio.play("cancel"); return; }
+    const pool = it.restores, max = pool === "hp" ? t.maxhp : t.maxmp;
+    const amt = Math.min(itemAmount(it, max), max - Math.max(0, t[pool]));
+    t[pool] = Math.max(0, t[pool]) + amt;
+    p.items[id]--;
+    if (b.actor === "hero") b.heroAttackStreak = 0;
+    this.addFloat(who, "+" + amt + (pool === "mp" ? " MP" : ""), pool === "mp" ? "#9fd8ff" : "#9cf0a0");
+    this.audio.play("heal");
+    this.battleMsg(t.name + " drinks a " + it.name + "  (+" + amt + " " + pool.toUpperCase() + ")");
+    b.sub = null; b.tgt = null; b.healTarget = who;
+    b.fx = { kind: pool === "mp" ? "mpotion" : "hpotion", t: 0 };
+    b.phase = "item"; b.timer = 800;
+  },
+
+  /* which party member the target picker starts on: 0 = hero, 1 = ally — whoever
+     has the lowest share of `pool` left (a downed member counts as empty for HP;
+     potions can't help the downed, so for items they're skipped) */
+  neediest(pool) {
+    const b = this.battle, p = this.player;
+    const frac = (c, down) => down ? (pool === "hp" ? -1 : 2) : Math.max(0, c[pool]) / Math.max(1, pool === "hp" ? c.maxhp : c.maxmp);
+    const fh = frac(p, b.heroKO), fa = frac(b.ally, b.ally.ko);
+    return fa < fh ? 1 : 0;
+  },
+
+  /* spend MP and start the cast; `target` ("hero" | "ally") only matters for heals */
+  castSkill(sk, target) {
+    const b = this.battle, p = this.player;
+    const ally = b.actor === "ally";
+    const after = () => ally ? this.afterAllyAction() : this.afterHeroAction();
+    const caster = ally ? b.ally : p;
+    caster.mp -= sk.mp; b.sub = null; b.tgt = null; b.skill = sk; b.healTarget = target;
     if (!ally) b.heroAttackStreak = 0;            // a skill breaks the attack streak
     this.stats.skillUses[sk.id] = (this.stats.skillUses[sk.id] || 0) + 1;
     if (sk.kind === "shield") {
@@ -402,8 +531,9 @@ Object.assign(Game.prototype, {
         b.phase = "hero_skill"; b.step = "cast"; b.timer = 520; b.heroLunge = 0;
       }
       b.fx = { kind: sk.id, t: 0 };   // FX keyed on the specific skill, not just its kind
-      this.audio.play(sk.kind === "heal" ? "heal" : sk.kind);   // 'heal' | 'fire' | 'bolt'
-      this.battleMsg(caster.name + (sk.kind === "heal" ? " casts " : " unleashes ") + sk.name + "!");
+      const heals = sk.kind === "heal" || sk.kind === "healall";
+      this.audio.play(heals ? "heal" : sk.kind);   // 'heal' | 'fire' | 'bolt'
+      this.battleMsg(caster.name + (heals ? " casts " : " unleashes ") + sk.name + "!");
     }
   },
 
@@ -444,22 +574,16 @@ Object.assign(Game.prototype, {
         if (b.step === "cast") {
           if (b.timer <= 0) {
             const sk = b.skill;
-            if (sk.kind === "heal") {
-              const p = this.player, heal = Math.min(sk.power, p.maxhp - p.hp); p.hp += heal;
-              this.addFloat("hero", "+" + heal, "#9cf0a0");
-              this.battleMsg(p.name + " restores " + heal + " HP!");
-            } else {
-              const base = this.atkTotal() * sk.power + (sk.kind === "bolt" ? 10 : 6);
-              let dmg = Math.max(1, Math.round(base) - b.enemy.def + (Math.floor(Math.random() * 5) - 2));
-              const c = this.applyCrit(dmg, "player"); dmg = c.dmg;
-              b.enemy.hp = Math.max(0, b.enemy.hp - dmg); b.enemy.hurtT = 420;
-              this.stats.dmgDealt += dmg; b.enemy.meter += dmg;   // taking hits charges its skill meter
-              this.addFloat("enemy", dmg, c.crit ? "#ffd24a" : (sk.kind === "fire" ? "#ffb24a" : "#9fd8ff"));
-              this.battleMsg(c.crit ? sk.name + " CRITICALS for " + dmg + "!" : sk.name + " hits for " + dmg + "!");
+            if (sk.kind === "heal" || sk.kind === "healall") this.applyHeal(sk);
+            else {
+              this.skillDamage(sk, this.atkTotal());
             }
             b.step = "impact"; b.timer = 520;
           }
         } else if (b.timer <= 0) { b.fx = null; this.afterHeroAction(); }
+        break;
+      case "item":
+        if (b.timer <= 0) { b.fx = null; b.actor === "ally" ? this.afterAllyAction() : this.afterHeroAction(); }
         break;
       case "ally_pre":
         if (b.timer <= 0) { b.phase = "ally_attack"; b.step = "lunge"; b.timer = 260; b.allyLunge = 0; this.battleMsg(b.ally.name + " strikes!"); }
@@ -487,18 +611,9 @@ Object.assign(Game.prototype, {
         if (b.step === "cast") {
           if (b.timer <= 0) {
             const sk = b.skill;
-            if (sk.kind === "heal") {
-              const a = b.ally, heal = Math.min(sk.power, a.maxhp - a.hp); a.hp += heal;
-              this.addFloat("ally", "+" + heal, "#9cf0a0");
-              this.battleMsg(a.name + " restores " + heal + " HP!");
-            } else {
-              const base = b.ally.atk * sk.power + (sk.kind === "bolt" ? 10 : 6);
-              let dmg = Math.max(1, Math.round(base) - b.enemy.def + (Math.floor(Math.random() * 5) - 2));
-              const c = this.applyCrit(dmg, "player"); dmg = c.dmg;
-              b.enemy.hp = Math.max(0, b.enemy.hp - dmg); b.enemy.hurtT = 420;
-              this.stats.dmgDealt += dmg; b.enemy.meter += dmg;   // taking hits charges its skill meter
-              this.addFloat("enemy", dmg, c.crit ? "#ffd24a" : (sk.kind === "fire" ? "#ffb24a" : "#9fd8ff"));
-              this.battleMsg(c.crit ? sk.name + " CRITICALS for " + dmg + "!" : sk.name + " hits for " + dmg + "!");
+            if (sk.kind === "heal" || sk.kind === "healall") this.applyHeal(sk);
+            else {
+              this.skillDamage(sk, b.ally.atk);
             }
             b.step = "impact"; b.timer = 520;
           }
@@ -680,6 +795,8 @@ Object.assign(Game.prototype, {
       ctx.globalAlpha = eAlpha;
       this.drawBattleSprite(art[`${grp}_${fr}`], exX + eOff + jitter, eBaseY, H * A.h, A.flip, A.smooth);
       ctx.globalAlpha = 1;
+      // above its head, but never up under the message bar (tall bosses would reach it)
+      if (!b.enemy.dead) this.drawStrengthMeter(exX, Math.max(eBaseY - H * A.h - 26, (b.cfg.boss ? 172 : 80) + 26));
     }
 
     // --- hero, faces left toward the enemy ---
@@ -722,8 +839,12 @@ Object.assign(Game.prototype, {
         this.fxSparks(csx, csy, eFxX, eFxY, t, 8, ["#141414", "#ff5a1e", "#cc2410", "#ff9a3a"], "sq");
       } else if (id === "jolt") {
         this.fxSparks(csx, csy, eFxX, eFxY, t, 8, ["#5ab0ff", "#bfe6ff", "#2f7fe0"], "plus");
-      } else if (id === "mend" || id === "heal") {
-        this.fxConverge(csx, csy, t, 8, ["#7cff7c", "#2ecc40", "#bfffbf"]);
+      } else if (id === "mend" || id === "heal" || id === "sanctuary" || id === "hpotion" || id === "mpotion") {
+        // sparkles gather on whoever is healed (both, for Sanctuary); blue for MP
+        const pal = id === "mpotion" ? ["#7cc8ff", "#2f7fe0", "#cfe8ff"] : ["#7cff7c", "#2ecc40", "#bfffbf"];
+        const onHero = b.healTarget !== "ally", onAlly = b.ally && (b.healTarget === "ally" || b.healTarget === "all");
+        if (onHero) this.fxConverge(hxX, hBaseY - H * 0.14, t, 8, pal);
+        if (onAlly) this.fxConverge(ayX, ayBaseY - H * 0.14, t, 8, pal);
       } else if (id === "inferno") {
         const pulse = Math.sin(Math.min(1, t / 520) * Math.PI);         // fade in then out
         ctx.fillStyle = `rgba(${(Math.floor(t / 60) % 2) ? "255,60,20" : "255,150,30"},${0.6 * pulse})`;
@@ -750,7 +871,7 @@ Object.assign(Game.prototype, {
     for (const f of b.floats) {
       const rise = (900 - f.t) * 0.06;
       const fx = f.who === "enemy" ? exX : f.who === "ally" ? ayX : hxX;
-      const fy = (f.who === "enemy" ? eBaseY : f.who === "ally" ? ayBaseY : hBaseY) - H * 0.22 - rise;
+      const fy = (f.who === "enemy" ? eBaseY : f.who === "ally" ? ayBaseY : hBaseY) - H * 0.22 - rise + (f.dy || 0);
       ctx.globalAlpha = Math.min(1, f.t / 300);
       this.text(f.text, fx, fy, { align: "center", size: 30, bold: true, color: f.color });
       ctx.globalAlpha = 1;
@@ -832,6 +953,14 @@ Object.assign(Game.prototype, {
         this.text(c, cx + 52, yy, { size: 23, color: sel ? "#ffe9a0" : "#dfe4ff", bold: sel });
       });
     } else if (b.phase === "submenu") this.drawBattleSub();
+    else if (b.phase === "target") {
+      // bouncing arrow over the chosen character, plus the pick list
+      const onAlly = b.tgt.sel === 1, ax = onAlly ? ayX : hxX;
+      const ay = (onAlly ? ayBaseY : hBaseY) - PARTY_H - 18 + Math.sin(this.t / 140) * 5;
+      ctx.fillStyle = "#ffe9a0";
+      ctx.beginPath(); ctx.moveTo(ax - 12, ay - 14); ctx.lineTo(ax + 12, ay - 14); ctx.lineTo(ax, ay); ctx.closePath(); ctx.fill();
+      this.drawHealTarget();
+    }
     else if (b.phase === "victory") this.drawVictory();
     else if (b.phase === "levelup") this.drawLevelUp();
     else if (b.phase === "lose") this.drawLose();
@@ -839,16 +968,64 @@ Object.assign(Game.prototype, {
 
   drawBattleSub() {
     const W = this.cv.width, H = this.cv.height, b = this.battle, sub = b.sub;
-    const cw = 320, bh = 244, cx = W - cw - 40, rh = 30, cyy = H - bh - 24;
+    const cw = 320, bh = 244, cx = W - cw - 40, cyy = H - bh - 24;
+    const rh = Math.min(30, Math.floor(140 / Math.max(1, sub.list.length - 1)));   // squeeze rows so 6+ skills stay above "ESC back"
     const caster = b.actor === "ally" ? b.ally : this.player;
     this.drawWindow(cx, cyy, cw, bh);
-    this.text("SKILLS  ·  " + caster.name, cx + 20, cyy + 30, { size: 15, color: "#9fb0e8" });
+    const items = sub.type === "item";
+    this.text((items ? "ITEMS  ·  " : "SKILLS  ·  ") + caster.name, cx + 20, cyy + 30, { size: 15, color: "#9fb0e8" });
     sub.list.forEach((entry, i) => {
       const yy = cyy + 70 + i * rh, sel = i === sub.sel;
       if (sel) this.cursor(cx + 26, yy - 8);
+      if (items) {
+        this.text(ITEM_BY_ID[entry].name, cx + 52, yy, { size: 21, color: sel ? "#ffe9a0" : "#dfe4ff", bold: sel });
+        this.text("×" + (this.player.items[entry] || 0), cx + cw - 18, yy, { size: 16, align: "right", color: "#9cf0a0" });
+        return;
+      }
       const sk = SKILL_BY_ID[entry], can = caster.mp >= sk.mp;
       this.text(sk.name, cx + 52, yy, { size: 21, color: sel ? "#ffe9a0" : (can ? "#dfe4ff" : "#8890b0"), bold: sel });
       this.text(sk.mp + " MP", cx + cw - 18, yy, { size: 16, align: "right", color: can ? "#9fd8ff" : "#8890b0" });
+    });
+    this.text("ESC  back", cx + cw - 18, cyy + bh - 16, { size: 14, align: "right", color: "rgba(220,228,255,.6)" });
+  },
+
+  /* the enemy's STRENGTH meter: fills as it deals and takes damage; when full, its
+     next turn is a special. Shades from blue (calm) to orange (about to blow),
+     and pulses once full so the player can brace (Defend / Blue Shield). */
+  drawStrengthMeter(cx, y) {
+    const ctx = this.ctx, e = this.battle.enemy;
+    const f = Math.max(0, Math.min(1, e.meter / e.meterMax));
+    const mix = (a, b) => Math.round(a + (b - a) * f);
+    const col = `rgb(${mix(58, 255)},${mix(132, 138)},${mix(255, 30)})`;   // #3a84ff -> #ff8a1e
+    const w = 150, h = 12, x = cx - w / 2;
+    const full = f >= 1, pulse = full ? 0.5 + 0.5 * Math.sin(this.t / 90) : 0;
+    this.text("STRENGTH", cx, y - 6, { align: "center", size: 13, bold: true, color: full ? `rgb(255,${180 + Math.round(60 * pulse)},90)` : "#dfe6ff" });
+    ctx.save();
+    if (full) { ctx.shadowColor = "rgba(255,140,30,0.9)"; ctx.shadowBlur = 8 + 10 * pulse; }
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 4); ctx.fill();
+    ctx.restore();
+    if (f > 0) {
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.roundRect(x + 2, y + 2, Math.max(2, (w - 4) * f), h - 4, 3); ctx.fill();
+    }
+    ctx.strokeStyle = full ? "#ffd29a" : "rgba(220,228,255,0.7)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, 4); ctx.stroke();
+  },
+
+  /* "heal whom?" — the two party members with their HP; a downed one is marked */
+  drawHealTarget() {
+    const W = this.cv.width, H = this.cv.height, b = this.battle, p = this.player;
+    const cw = 320, bh = 244, cx = W - cw - 40, cyy = H - bh - 24;
+    this.drawWindow(cx, cyy, cw, bh);
+    const what = b.tgt.item ? ITEM_BY_ID[b.tgt.item].name + "  ·  give to?" : b.tgt.sk.name + "  ·  heal whom?";
+    this.text(what, cx + 20, cyy + 30, { size: 15, color: "#9fb0e8" });
+    [[p, b.heroKO], [b.ally, b.ally.ko]].forEach(([c, down], i) => {
+      const yy = cyy + 76 + i * 48, sel = i === b.tgt.sel;
+      if (sel) this.cursor(cx + 26, yy - 8);
+      this.text(c.name, cx + 52, yy, { size: 21, bold: sel, color: sel ? "#ffe9a0" : "#dfe4ff" });
+      this.text(down ? "DOWN" : Math.max(0, c.hp) + " / " + c.maxhp, cx + cw - 18, yy,
+        { size: 16, align: "right", color: down ? "#e88" : "#bfe8c0" });
     });
     this.text("ESC  back", cx + cw - 18, cyy + bh - 16, { size: 14, align: "right", color: "rgba(220,228,255,.6)" });
   },
@@ -916,7 +1093,8 @@ Object.assign(Game.prototype, {
   drawLose() {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx;
     ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0, 0, W, H);
-    this.text(this.player.name + " has fallen...", W / 2, H * 0.44, { align: "center", size: 30, bold: true, color: "#e8a0a0" });
+    const arena = this.battle.target && this.battle.target.arena;
+    this.text(arena ? "Defeated in the pit..." : this.player.name + " has fallen...", W / 2, H * 0.44, { align: "center", size: 30, bold: true, color: "#e8a0a0" });
     this.text("Press ENTER", W / 2, H * 0.44 + 40, { align: "center", size: 16, color: "rgba(230,235,255,.7)" });
   }
 });

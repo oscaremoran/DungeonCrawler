@@ -280,10 +280,6 @@ Object.assign(Game.prototype, {
         if (o.kind !== "pond" && o.kind !== "flowers_red" && o.kind !== "flowers_orange")
           shadow(worldX, baseY, k.widthTiles * 0.8);
         this.drawSprite(art[o.kind], worldX, baseY, k.widthTiles, false);
-        if (o.kind === "house_purple" && !o.noCrest) {  // the Collector's house: a skull crest
-          const img = art[o.kind], h = k.widthTiles * TILE * (img.height / img.width);
-          this.drawSkull(worldX - this.cam.x, baseY - h * 0.62 - this.cam.y, TILE * 0.42);
-        }
       }});
     }
     for (const chest of (this.world.chests || [])) {
@@ -429,10 +425,11 @@ Object.assign(Game.prototype, {
       ctx.strokeStyle = on ? "#ffe9a0" : "rgba(150,165,230,0.5)"; ctx.lineWidth = on ? 2.5 : 1.5;
       ctx.beginPath(); ctx.roundRect(rx, ry, rw, 54, 7); ctx.fill(); ctx.stroke();
       if (on) this.cursor(rx - 18, ry + 27);
-      const info = w.type === "skill" ? SKILL_BY_ID[w.id] : EQUIP_BY_ID[w.id];
+      const info = w.type === "skill" ? SKILL_BY_ID[w.id] : w.type === "item" ? ITEM_BY_ID[w.id] : EQUIP_BY_ID[w.id];
       const dim = owned ? "#8a92b4" : "#eef1ff";
       this.text(info.name, rx + 16, ry + 24, { size: 19, bold: true, color: dim });
       this.text(info.desc, rx + 16, ry + 45, { size: 13, color: owned ? "#777e9c" : "#bcd0f0" });
+      if (w.type === "item") this.text("carrying " + (p.items[w.id] || 0), rx + rw - 90, ry + 32, { size: 13, align: "right", color: "#9cf0a0" });
       if (owned) this.text("OWNED", rx + rw - 16, ry + 32, { size: 16, align: "right", color: "#9cf0a0" });
       else this.text(w.price + "g", rx + rw - 16, ry + 32, { size: 18, align: "right", bold: true, color: poor ? "#e88" : "#ffd86a" });
     });
@@ -479,6 +476,15 @@ Object.assign(Game.prototype, {
     ctx.beginPath(); ctx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, 9); ctx.fill(); ctx.stroke();
     ctx.strokeStyle = "rgba(120,140,210,0.7)"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.roundRect(x + 6, y + 6, w - 12, h - 12, 6); ctx.stroke();
+  },
+  /* the largest font size (down to 9px) at which `s` fits in `maxW` pixels */
+  fitSize(s, maxW, size, bold) {
+    const ctx = this.ctx;
+    for (; size > 9; size--) {
+      ctx.font = `${bold ? "bold " : ""}${size}px Georgia, serif`;
+      if (ctx.measureText(s).width <= maxW) break;
+    }
+    return size;
   },
   text(s, x, y, opt = {}) {
     const ctx = this.ctx;
@@ -609,6 +615,7 @@ Object.assign(Game.prototype, {
     else if (ui.screen === "skills") this.drawSkillsScreen();
     else if (ui.screen === "equip") this.drawEquipScreen();
     else if (ui.screen === "quests") this.drawQuestsScreen();
+    else if (ui.screen === "items") this.drawItemsScreen();
     else if (ui.screen === "bestiary") this.drawBestiaryScreen();
     else if (ui.screen === "achievements") this.drawAchievementsScreen();
   },
@@ -997,38 +1004,6 @@ Object.assign(Game.prototype, {
     if (this.cardshop.reveal) this.drawCardReveal(this.cardshop.reveal);
   },
 
-  /* a small procedural skull crest (bone dome + jaw, dark sockets with red glints) */
-  drawSkull(cx, cy, s) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.lineJoin = "round";
-    ctx.fillStyle = "#ece6d6"; ctx.strokeStyle = "#15110c"; ctx.lineWidth = Math.max(1.5, s * 0.07);
-    // cranium dome down into the cheekbones + jaw
-    ctx.beginPath();
-    ctx.arc(cx, cy, s, Math.PI * 0.86, Math.PI * 0.14, false);
-    ctx.lineTo(cx + s * 0.66, cy + s * 0.92);
-    ctx.lineTo(cx + s * 0.42, cy + s * 1.18);
-    ctx.lineTo(cx - s * 0.42, cy + s * 1.18);
-    ctx.lineTo(cx - s * 0.66, cy + s * 0.92);
-    ctx.closePath(); ctx.fill(); ctx.stroke();
-    // eye sockets
-    ctx.fillStyle = "#120e09";
-    ctx.beginPath(); ctx.ellipse(cx - s * 0.42, cy + s * 0.06, s * 0.3, s * 0.35, 0, 0, 7); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(cx + s * 0.42, cy + s * 0.06, s * 0.3, s * 0.35, 0, 0, 7); ctx.fill();
-    // red glints
-    ctx.fillStyle = "rgba(232,70,70,0.95)";
-    ctx.beginPath(); ctx.arc(cx - s * 0.4, cy + s * 0.12, s * 0.1, 0, 7); ctx.fill();
-    ctx.beginPath(); ctx.arc(cx + s * 0.4, cy + s * 0.12, s * 0.1, 0, 7); ctx.fill();
-    // nasal cavity
-    ctx.fillStyle = "#120e09";
-    ctx.beginPath(); ctx.moveTo(cx, cy + s * 0.36); ctx.lineTo(cx - s * 0.13, cy + s * 0.64); ctx.lineTo(cx + s * 0.13, cy + s * 0.64); ctx.closePath(); ctx.fill();
-    // teeth
-    ctx.strokeStyle = "#120e09"; ctx.lineWidth = Math.max(1, s * 0.045);
-    ctx.beginPath(); ctx.moveTo(cx - s * 0.42, cy + s * 0.84); ctx.lineTo(cx + s * 0.42, cy + s * 0.84); ctx.stroke();
-    for (let i = -2; i <= 2; i++) { const tx = cx + i * s * 0.2; ctx.beginPath(); ctx.moveTo(tx, cy + s * 0.84); ctx.lineTo(tx, cy + s * 1.16); ctx.stroke(); }
-    ctx.restore();
-  },
-
   drawCardReveal(rev) {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx;
     ctx.fillStyle = "rgba(0,0,0,0.72)"; ctx.fillRect(0, 0, W, H);
@@ -1043,6 +1018,53 @@ Object.assign(Game.prototype, {
     });
     if (rev.isNew.length) this.text("New bestiary entries added!", W / 2, sy + cardH + 36, { size: 16, align: "center", color: "#9cf0a0" });
     this.text("ENTER  continue", W / 2, H - 44, { align: "center", size: 16, color: "rgba(230,235,255,0.8)" });
+  },
+
+  /* ----------------------------- items screen ---------------------------- */
+  drawItemsScreen() {
+    const W = this.cv.width, H = this.cv.height, ctx = this.ctx, p = this.player, ui = this.ui;
+    const x = 40, y = 36, w = W - 80, h = H - 110;
+    this.drawWindow(x, y, w, h);
+    this.text("ITEMS", x + 28, y + 44, { size: 24, bold: true, color: "#ffe9a0" });
+    this.text("GOLD  " + p.gold, x + w - 28, y + 44, { size: 19, align: "right", color: "#ffd86a" });
+    const rx = x + 50, rw = Math.min(520, w - 100);
+    ITEMS.forEach((it, i) => {
+      const ry = y + 80 + i * 70, on = ui.sel === i, n = p.items[it.id] || 0;
+      ctx.fillStyle = on ? "rgba(120,150,230,0.32)" : "rgba(0,0,0,0.25)";
+      ctx.strokeStyle = on ? "#ffe9a0" : "rgba(150,165,230,0.5)"; ctx.lineWidth = on ? 2.5 : 1.5;
+      ctx.beginPath(); ctx.roundRect(rx, ry, rw, 58, 7); ctx.fill(); ctx.stroke();
+      if (on) this.cursor(rx - 18, ry + 29);
+      // a little flask: red for HP, blue for MP
+      const fx = rx + 30, fy = ry + 32, col = it.restores === "mp" ? "#4a9cff" : "#e8443a";
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(fx, fy + 4, 12, 0, 7); ctx.fill();
+      ctx.fillStyle = "#cfd6e6"; ctx.fillRect(fx - 4, fy - 18, 8, 12);
+      ctx.fillStyle = "#7a4a1e"; ctx.fillRect(fx - 5, fy - 21, 10, 4);
+      this.text(it.name, rx + 58, ry + 25, { size: 19, bold: true, color: n ? "#eef1ff" : "#8a92b4" });
+      this.text(it.desc, rx + 58, ry + 46, { size: 13, color: n ? "#bcd0f0" : "#777e9c" });
+      this.text("×" + n, rx + rw - 16, ry + 36, { size: 20, bold: true, align: "right", color: n ? "#9cf0a0" : "#8a92b4" });
+    });
+    // party pools, so you can see who needs what
+    const party = [p, ...p.party];
+    party.forEach((c, i) => {
+      const cx = x + w - 300, cy = y + 90 + i * 92;
+      this.text(c.name, cx, cy, { size: 18, bold: true, color: "#ffe9a0" });
+      this.text("HP " + c.hp + " / " + c.maxhp, cx, cy + 24, { size: 14, color: "#bfe8c0" });
+      this.bar(cx + 130, cy + 15, 120, 8, c.hp / c.maxhp, "#5cd06a");
+      this.text("MP " + c.mp + " / " + c.maxmp, cx, cy + 48, { size: 14, color: "#bcd0f0" });
+      this.bar(cx + 130, cy + 39, 120, 8, c.mp / Math.max(1, c.maxmp), "#5aa6f0");
+    });
+    if (ui.pick) {                                     // who drinks it?
+      const bw = 340, bh = 170, bx = (W - bw) / 2, by = (H - bh) / 2;
+      this.drawWindow(bx, by, bw, bh);
+      this.text("Give " + ITEMS[ui.sel].name + " to:", bx + 24, by + 38, { size: 17, color: "#9fb0e8" });
+      party.slice(0, 2).forEach((c, i) => {
+        const yy = by + 82 + i * 44, sel = ui.pick.sel === i;
+        if (sel) this.cursor(bx + 26, yy - 7);
+        this.text(c.name, bx + 50, yy, { size: 20, bold: sel, color: sel ? "#ffe9a0" : "#dfe4ff" });
+      });
+    }
+    const hint = ui.pick ? "↑ ↓  choose  ·  ENTER  use  ·  ESC  cancel" : "↑ ↓  select  ·  ENTER  use  ·  ESC  back";
+    this.text(hint, W / 2, H - 32, { align: "center", size: 15, color: "rgba(230,235,255,0.7)" });
   },
 
   /* ----------------------------- quests screen --------------------------- */
@@ -1086,14 +1108,23 @@ Object.assign(Game.prototype, {
     const W = this.cv.width, H = this.cv.height;
     const x = 40, y = 36, w = W - 80, h = H - 110;
     const listX = x + 36, listY = y + 130;
-    // shrink the row pitch if the catalog has grown past what 70px rows would fit
-    const rowH = Math.max(52, Math.min(70, Math.floor((y + h - 40 - listY) / SKILLS.length)));
-    const rows = SKILLS.map((s, i) => ({ skill: s, x: listX, y: listY + i * rowH, w: 380, h: rowH - 12 }));
+    const c = this.activeChar(), cat = this.skillCatalog(c);
     const n = skillSlots(this.player.lv);
     const slotX = x + w - 320, slotY = y + 138, ss = 74, gap = 22;
+    // skill cards: two columns (one on narrow screens) filled top-to-bottom, so
+    // ↑ ↓ walk down a column and on into the next; each card is tall enough for
+    // name, source/MP and description, and as wide as the space allows
+    const avail = slotX - 40 - listX, colGap = 36;
+    const cols = avail >= 2 * 300 + colGap ? 2 : 1;
+    const cardW = Math.min(460, (avail - (cols - 1) * colGap) / cols), perCol = Math.ceil(cat.length / cols);
+    const cardH = Math.max(58, Math.min(72, Math.floor((y + h - 44 - listY) / perCol) - 10));
+    const rows = cat.map((s, i) => ({ skill: s, w: cardW, h: cardH,
+      x: listX + ((i / perCol) | 0) * (cardW + colGap), y: listY + (i % perCol) * (cardH + 10) }));
     const slots = [];
-    for (let i = 0; i < n; i++) slots.push({ i, x: slotX + (i % 3) * (ss + gap), y: slotY + ((i / 3) | 0) * (ss + gap), w: ss, h: ss });
-    return { x, y, w, h, rows, slots, n, slotX, slotY };
+    const at = i => ({ x: slotX + (i % 3) * (ss + gap), y: slotY + ((i / 3) | 0) * (ss + gap), w: ss, h: ss });
+    for (let i = 0; i < n; i++) slots.push({ i, ...at(i) });
+    if (c !== this.player) slots.push({ i: "heal", heal: true, ...at(n) });   // Elara's green heal slot
+    return { x, y, w, h, rows, slots, n, slotX, slotY, ss, gap };
   },
   /* the character whose skills/equip the current menu screen is editing */
   activeChar() {
@@ -1120,9 +1151,10 @@ Object.assign(Game.prototype, {
     const hit = r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
     this.fitSkillSlots(c);
     const row = L.rows.findIndex(hit), slot = L.slots.find(hit);
-    if (type === "move") { if (row >= 0) ui.sel = row; ui.hover = slot && c.skills[slot.i] ? slot.i : -1; return; }
+    const held = sl => sl && (sl.heal ? c.healSlot : c.skills[sl.i]);
+    if (type === "move") { if (row >= 0) ui.sel = row; ui.hover = held(slot) ? slot.i : -1; return; }
     if (row >= 0) { ui.sel = row; this.toggleSkill(c, L.rows[row].skill.id); }
-    else if (slot && c.skills[slot.i]) { c.skills[slot.i] = null; this.audio.play("cancel"); }
+    else if (held(slot)) { if (slot.heal) c.healSlot = null; else c.skills[slot.i] = null; this.audio.play("cancel"); }
   },
   drawSkillsScreen() {
     const W = this.cv.width, H = this.cv.height, ctx = this.ctx, p = this.player, ui = this.ui, art = this.art;
@@ -1133,14 +1165,17 @@ Object.assign(Game.prototype, {
     this.text("SKILLS", L.x + 28, L.y + 44, { size: 24, bold: true, color: "#ffe9a0" });
     this.text("SKILL SLOTS:  " + L.n, L.x + L.w - 28, L.y + 44, { size: 19, align: "right", color: "#9fd8ff" });
     this.drawCharTabs(L.x + 28, L.y + 78);
-    this.text("Click a skill (or press ENTER) to equip or remove it  ·  click a slot to clear it", L.x + 28, L.y + 110, { size: 14, color: "#cfd6ff" });
+    const note = ui.target === "ally"
+      ? "Healer: the green slot takes healing spells only"
+      : "Click a skill (or press ENTER) to equip or remove it  ·  click a slot to clear it";
+    this.text(note, L.x + 28, L.y + 110, { size: 14, color: ui.target === "ally" ? "#9cf0a0" : "#cfd6ff" });
 
     // skill list
     L.rows.forEach((r, i) => { if (i === ui.sel) this.cursor(r.x - 22, r.y + r.h / 2); });
     for (const r of L.rows) {
-      const s = r.skill, owned = p.boughtSkills.includes(s.id);
-      const locked = !owned && (s.shop || p.lv < s.unlock), equipped = c.skills.includes(s.id);
-      const source = s.shop ? "Skill Shop" : "Lv " + s.unlock;   // how this skill is obtained
+      const s = r.skill, healerOnly = HEALER_SKILLS.includes(s);
+      const locked = !this.knownBy(c, s.id), equipped = c.skills.includes(s.id) || c.healSlot === s.id;
+      const source = healerOnly ? "Healer Lv " + s.unlock : s.shop ? "Skill Shop" : "Lv " + s.unlock;   // how it's obtained
       if (locked) {
         // locked rows are fully blacked out with a lock glyph; only the right-side
         // tag stays legible — orange "SHOP" for shop skills, red level req for level skills
@@ -1150,23 +1185,38 @@ Object.assign(Game.prototype, {
         else this.text("LOCKED · Lv " + s.unlock, r.x + r.w - 14, r.y + r.h / 2 + 6, { size: 14, bold: true, align: "right", color: "#e85a5a" });
       } else {
         ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 6); ctx.fill();
-        ctx.drawImage(art[s.icon], r.x + 6, r.y + 5, 48, 48);
-        this.text(s.name, r.x + 66, r.y + 22, { size: 18, bold: true, color: "#eef1ff" });
-        this.text(source + "   ·   " + s.mp + " MP", r.x + 66, r.y + 40, { size: 13, color: "#bcd0f0" });
-        this.text(s.desc, r.x + 66, r.y + 56, { size: 13, color: "#aeb8d8" });
-        if (equipped) this.text("equipped", r.x + r.w - 14, r.y + 30, { size: 13, align: "right", color: "#9cf0a0" });
+        const ic = Math.min(48, r.h - 12);
+        ctx.drawImage(art[s.icon], r.x + 8, r.y + (r.h - ic) / 2, ic, ic);
+        const tx = r.x + 66, tw = r.x + r.w - 12 - tx;       // text column; nothing may cross the card edge
+        const tagW = equipped ? 72 : 0;                       // room for the "equipped" tag beside the name
+        const line = r.h / 3.6;
+        this.text(s.name, tx, r.y + line + 2, { size: this.fitSize(s.name, tw - tagW, 18, true), bold: true, color: "#eef1ff" });
+        const meta = source + "   ·   " + s.mp + " MP";
+        this.text(meta, tx, r.y + line * 2 + 4, { size: this.fitSize(meta, tw, 13), color: "#bcd0f0" });
+        this.text(s.desc, tx, r.y + line * 3 + 5, { size: this.fitSize(s.desc, tw, 13), color: "#aeb8d8" });
+        if (equipped) this.text("equipped", r.x + r.w - 12, r.y + line + 2, { size: 13, align: "right", color: "#9cf0a0" });
       }
       ctx.globalAlpha = 1;
     }
 
     // slots
     this.text("EQUIPPED", L.slotX, L.slotY - 14, { size: 15, color: "#9fb0e8" });
-    if (L.n === 0) this.text("Reach Level 3 to unlock a slot.", L.slotX, L.slotY + 30, { size: 15, color: "#cfd6ff" });
+    if (L.n === 0) {                                   // no regular slots yet (Elara still has her heal slot)
+      const below = c !== p ? L.slotY + L.ss + 30 : L.slotY + 30;
+      this.text("Reach Level 3 to unlock " + (c !== p ? "regular slots." : "a slot."), L.slotX, below, { size: 15, color: "#cfd6ff" });
+    }
     for (const s of L.slots) {
-      ctx.fillStyle = ui.hover === s.i ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
-      ctx.strokeStyle = "rgba(220,228,255,0.7)"; ctx.lineWidth = 2;
+      const hov = ui.hover === s.i;
+      if (s.heal) {                                    // green: healing spells only
+        ctx.fillStyle = hov ? "rgba(90,220,120,0.45)" : "rgba(40,150,70,0.30)";
+        ctx.strokeStyle = "#5cd06a"; ctx.lineWidth = 3;
+      } else {
+        ctx.fillStyle = hov ? "rgba(120,150,230,0.4)" : "rgba(0,0,0,0.35)";
+        ctx.strokeStyle = "rgba(220,228,255,0.7)"; ctx.lineWidth = 2;
+      }
       ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, 8); ctx.fill(); ctx.stroke();
-      const id = c.skills[s.i];
+      const id = s.heal ? c.healSlot : c.skills[s.i];
+      if (s.heal) this.text("HEAL", s.x + s.w / 2, s.y + s.h + 16, { size: 12, bold: true, align: "center", color: "#5cd06a" });
       if (id) {
         const sk = SKILL_BY_ID[id];
         ctx.drawImage(art[sk.icon], s.x + (s.w - 52) / 2, s.y + 6, 52, 52);
@@ -1351,7 +1401,7 @@ Object.assign(Game.prototype, {
         mx += cpH * (por.width / por.height) + 18;
       }
       this.text(m.name, mx, cardY + 40, { size: 22, bold: true, color: "#ffe9a0" });
-      this.text("LV " + (m.lv || p.lv) + "  Contact", mx, cardY + 64, { size: 15, color: "#cfd6ff" });
+      this.text("LV " + (m.lv || p.lv) + "  Healer", mx, cardY + 64, { size: 15, color: "#cfd6ff" });
       this.text("HP", mx, cardY + 90, { size: 14, color: "#bfe8c0" });
       this.text(m.hp + " / " + m.maxhp, mx + 150, cardY + 90, { size: 14, align: "right", color: "#eef" });
       this.bar(mx, cardY + 96, 150, 7, m.hp / m.maxhp, "#5cd06a");
