@@ -31,7 +31,13 @@ class GameAudio {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     this.ctx = new AC();
-    this.master = this.ctx.createGain();   this.master.gain.value = 0.9; this.master.connect(this.ctx.destination);
+    // a gentle limiter on the way out: stacked voices (distorted guitars + drums)
+    // can sum past full scale, and clipping is heard as crackle/static
+    this.limiter = this.ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -6; this.limiter.knee.value = 6; this.limiter.ratio.value = 12;
+    this.limiter.attack.value = 0.003; this.limiter.release.value = 0.15;
+    this.limiter.connect(this.ctx.destination);
+    this.master = this.ctx.createGain();   this.master.gain.value = 0.9; this.master.connect(this.limiter);
     this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0.5; this.musicGain.connect(this.master);
     this.sfxGain = this.ctx.createGain();   this.sfxGain.gain.value = 1.45; this.sfxGain.connect(this.master);
     // music ambience: a feedback delay send gives the melodic voices some space
@@ -245,7 +251,7 @@ class GameAudio {
         chordLen: 4, padVol: 0.03,
         // heavy-metal kit: crash accents, machine-gun double-bass, snare backbeats
         drums: "ckkkskkkkkkkskkkckkkskkkkkkkskkk",
-        drumVol: 1.0,
+        drumVol: 0.85,
       },
       // you-died screen: a slow, dark C-minor dirge — sparse descending melody,
       // sustained dissonant pads and a tolling low kick
@@ -363,7 +369,8 @@ class GameAudio {
         let hold = 0;                                     // "-" steps after a note sustain it
         while (i + hold + 1 < len && src[i + hold + 1] === "-") hold++;
         const dur = tr.stepDur * (1 + hold);
-        if (tr.guitar) for (const iv of [0, 7, 12]) this._guitar(this.midi(ld + iv), t, dur * 0.92, tr.vol, 0.25);
+        if (tr.guitar) for (const iv of [0, 7, 12])            // octave on top kept softer: it's the fizziest voice
+          this._guitar(this.midi(ld + iv), t, dur * 0.92, iv === 12 ? tr.vol * 0.5 : tr.vol, 0.1);
         else this._musicNote(tr.type, this.midi(ld), t, dur * 0.9, tr.vol, { detune: 7, send: 0.5 });
       }
       if (bs != null) {
@@ -441,22 +448,31 @@ class GameAudio {
     o.start(t); o.stop(t + dur + 0.02);
   }
   // a soft-clip distortion curve for the guitar voice (amount = drive)
+  /* soft-clip curve for the guitar. It needs plenty of points: with a steep curve
+     a coarse table (it was 256) snaps each sample between big steps, which is
+     heard as static. Built once per drive amount and reused. */
   _distCurve(amount) {
-    const n = 256, curve = new Float32Array(n), k = amount;
-    for (let i = 0; i < n; i++) { const x = (i * 2) / n - 1; curve[i] = ((1 + k) * x) / (1 + k * Math.abs(x)); }
-    return curve;
+    this._curves = this._curves || {};
+    if (this._curves[amount]) return this._curves[amount];
+    const n = 8192, curve = new Float32Array(n), k = amount;
+    for (let i = 0; i < n; i++) { const x = (i * 2) / (n - 1) - 1; curve[i] = ((1 + k) * x) / (1 + k * Math.abs(x)); }
+    return (this._curves[amount] = curve);
   }
-  // distorted "electric guitar" voice: saw -> waveshaper -> lowpass cab sim.
-  // Stack [0,7,12] semitones for chugging power chords.
+  // distorted "electric guitar" voice: saw -> tone filter -> waveshaper -> lowpass cab sim.
+  // Stack [0,7,12] semitones for chugging power chords. The saw is darkened BEFORE
+  // the distortion (its top harmonics are what turn into fizz) and the shaper runs
+  // 4x oversampled, so the crunch stays warm instead of hissing.
   _guitar(freq, t, dur, peak, send) {
-    const o = this.ctx.createOscillator(), ws = this.ctx.createWaveShaper(), f = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+    const o = this.ctx.createOscillator(), pre = this.ctx.createBiquadFilter(), ws = this.ctx.createWaveShaper();
+    const f = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
     o.type = "sawtooth"; o.frequency.value = freq;
-    ws.curve = this._distCurve(45); if ("oversample" in ws) ws.oversample = "2x";
-    f.type = "lowpass"; f.frequency.value = 2200;
+    pre.type = "lowpass"; pre.frequency.value = Math.min(1800, freq * 6); pre.Q.value = 0.5;
+    ws.curve = this._distCurve(22); if ("oversample" in ws) ws.oversample = "4x";
+    f.type = "lowpass"; f.frequency.value = 2000; f.Q.value = 0.6;
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(peak, t + 0.008);   // fast pick attack
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(ws); ws.connect(f); f.connect(g); g.connect(this.musicGain);
+    o.connect(pre); pre.connect(ws); ws.connect(f); f.connect(g); g.connect(this.musicGain);
     if (send && this.musicDelay) { const s = this.ctx.createGain(); s.gain.value = send; g.connect(s); s.connect(this.musicDelay); }
     o.start(t); o.stop(t + dur + 0.02);
   }
